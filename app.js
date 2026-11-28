@@ -555,12 +555,11 @@ function applyIncomingRoom(roomData) {
               if (mt.id >= nextTargetId) nextTargetId = mt.id + 1;
               changed = true;
             } else {
-              const incTs = mt.updatedTs || 0;
-              const curTs = ex.updatedTs || 0;
               const drift = calcDistance(ex.lat, ex.lng, mt.lat, mt.lng);
-              if (ex.moving !== mt.moving || ex.heading !== mt.heading || ex.speedKmh !== mt.speedKmh || incTs > curTs || (!mt.moving && drift > 3)) {
+              const stateChanged = (ex.moving !== !!mt.moving) || (ex.heading !== mt.heading) || (ex.speedKmh !== mt.speedKmh);
+              if (stateChanged || (!mt.moving && drift > 3) || (mt.moving && drift > 600)) {
                 ex.lat = mt.lat; ex.lng = mt.lng; ex.heading = mt.heading; ex.speedKmh = mt.speedKmh;
-                ex.moving = !!mt.moving; ex.updatedTs = incTs || Date.now();
+                ex.moving = !!mt.moving; ex.updatedTs = mt.updatedTs || Date.now();
                 changed = true;
               }
             }

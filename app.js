@@ -524,11 +524,28 @@ function applyIncomingRoom(roomData) {
         const id = Number(k), inc = Reflect.get(roomData.mogs, k), cur = Reflect.get(mogsState, id);
         if (inc && inc.blue && cur && (!cur.blue || cur.blue.lat !== inc.blue.lat || cur.blue.lng !== inc.blue.lng)) { cur.blue = inc.blue; changed = true; } if (inc && inc.factSectorClearedTs && cur && cur.factSector && inc.factSectorClearedTs > (cur.factSector.setTs || 0)) { cur.factSector = null; changed = true; }
         if (inc && Array.isArray(inc.targets)) {
+          const senderRole = "mog_" + id;
           inc.targets.forEach((mt) => {
-            if ((mt.createdTs || 0) > lastTargetsClearTs && !deletedTargetIds.includes(mt.id) && !targets.some((t) => t.id === mt.id)) {
-              targets.push(mt); if (mt.id >= nextTargetId) nextTargetId = mt.id + 1; changed = true;
+            if ((mt.createdTs || 0) <= lastTargetsClearTs || deletedTargetIds.includes(mt.id)) return;
+            const owner = mt.ownerRole || senderRole;
+            if (owner !== senderRole) return;
+            const ex = targets.find((t) => t.id === mt.id);
+            if (!ex) {
+              targets.push(Object.assign({}, mt, { ownerRole: owner }));
+              if (mt.id >= nextTargetId) nextTargetId = mt.id + 1;
+              changed = true;
+            } else {
+              const drift = calcDistance(ex.lat, ex.lng, mt.lat, mt.lng);
+              if (ex.moving !== mt.moving || ex.heading !== mt.heading || ex.speedKmh !== mt.speedKmh || (!mt.moving && drift > 5) || drift > 280) {
+                ex.lat = mt.lat; ex.lng = mt.lng; ex.heading = mt.heading; ex.speedKmh = mt.speedKmh;
+                ex.moving = !!mt.moving; ex.updatedTs = mt.updatedTs || Date.now();
+                changed = true;
+              }
             }
           });
+          const beforeLen = targets.length;
+          targets = targets.filter((t) => t.ownerRole !== senderRole || inc.targets.some((mt) => mt.id === t.id));
+          if (targets.length !== beforeLen) changed = true;
         }
       });
     }
@@ -607,6 +624,11 @@ async function syncFirebase(pushMine) {
         txCount++;
       } else {
         const myId = getMyMogId(), myMog = Reflect.get(mogsState, myId);
+        // Если у МОГ ещё нет локального GPS, подхватываем её последнюю позицию из облака вместо затирания null
+        if (myMog && !myMog.blue && rawData && rawData.mogs && Reflect.get(rawData.mogs, String(myId))) {
+          const srvMog = await CryptoSync.decryptNode(Reflect.get(rawData.mogs, String(myId)), netRoom);
+          if (srvMog && srvMog.blue) { myMog.blue = srvMog.blue; renderAll(); }
+        }
         const payload = await CryptoSync.encryptObj({ blue: (myMog && myMog.blue) ? myMog.blue : null, targets: targets.filter(t => (t.ownerRole || currentRole) === currentRole), arrivedTs: myMog?.arrivedTs || 0, factSectorClearedTs: myMog?.factSectorClearedTs || 0, ts: Date.now() }, netRoom);
         const r2 = await fetch(roomBase + "/mogs/" + myId + ".json", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
         if (!r2.ok) throw new Error("HTTP " + r2.status);
@@ -626,7 +648,14 @@ document.getElementById("btnConnectNet").onclick = async () => { try { const ac 
   if (syncTimer) clearInterval(syncTimer);
   netRoom = room; netRoomHash = await CryptoSync.hashRoomId(room);
   rxCount = 0; txCount = 0; netOnline = false;
-  updateNetLabel(""); syncFirebase(true); syncTimer = setInterval(() => syncFirebase(true), 2000);
+    updateNetLabel("");
+  if (getMyMogId() && navigator.geolocation) {
+    navigator.geolocation.getCurrentPosition((p) => {
+      const m = Reflect.get(mogsState, getMyMogId());
+      if (m) { m.blue = { lat: p.coords.latitude, lng: p.coords.longitude }; renderAll(); syncFirebase(true); }
+    }, () => {}, { enableHighAccuracy: true, timeout: 8000 });
+  }
+  syncFirebase(true); syncTimer = setInterval(() => syncFirebase(true), 2000);
 };
 document.getElementById("btnCopyPacket").onclick = () => { navigator.clipboard.writeText(JSON.stringify({ mogs: mogsState, targets: targets })).then(() => alert("✅ Пакет скопирован!")); };
 document.getElementById("btnPastePacket").onclick = () => { const raw = prompt("Вставьте пакет:"); if (!raw) return; try { saveHistory(); const d = JSON.parse(raw); if (d.mogs) mogsState = d.mogs; if (d.targets) targets = d.targets; renderAll(); alert("✅ Загружено!"); } catch (e) { alert("❌ Ошибка пакета"); } };
@@ -638,11 +667,14 @@ setInterval(() => {
     const isMine = (t.ownerRole || "cmd") === currentRole;
     if (isMine) { t.moving = !!targetsMoving; if (t.moving) t.speedKmh = mySpd; }
     if (t.moving) {
-      const spd = t.speedKmh || mySpd;
-      const nxt = destPoint(t.lat, t.lng, t.heading, (spd * 1000 / 3600) * 0.25);
-      t.lat = nxt.lat; t.lng = nxt.lng;
-      if (isMine) t.updatedTs = Date.now();
-      moved = true;
+      const spd = Number(t.speedKmh) || mySpd;
+      const hdg = Number(t.heading) || 0;
+      const nxt = destPoint(t.lat, t.lng, hdg, (spd * 1000 / 3600) * 0.25);
+      if (!isNaN(nxt.lat) && !isNaN(nxt.lng)) {
+        t.lat = nxt.lat; t.lng = nxt.lng;
+        if (isMine) t.updatedTs = Date.now();
+        moved = true;
+      }
     }
   });
   if (moved) renderTargetsAndVectors();

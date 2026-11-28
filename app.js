@@ -1512,3 +1512,105 @@ window.__openFactSectorModal = function(mogId) {
     }, 600);
   }
 })();
+
+// === ФИНАЛЬНЫЙ ОБРАБОТЧИК КНОПКИ "ПОСТАВИТЬ" И АВТОНОМНАЯ ОТРИСОВКА СЕКТОРА ДЛЯ СИНЕЙ ТОЧКИ (v18) ===
+(function fixFactSectorSaveAndRender() {
+  const factZonesLayer = L.layerGroup().addTo(map);
+
+  function buildSectorPolygon(lat, lng, radiusM, startDeg, endDeg) {
+    const pts = [[lat, lng]];
+    let s = ((Number(startDeg) % 360) + 360) % 360;
+    let e = ((Number(endDeg) % 360) + 360) % 360;
+    let span = (e >= s) ? (e - s) : (360 - s + e);
+    if (span <= 0) span = 360;
+    const steps = Math.max(12, Math.ceil(span / 4));
+    for (let k = 0; k <= steps; k++) {
+      const ang = (s + (span * k / steps)) % 360;
+      const p = destPoint(lat, lng, ang, radiusM);
+      pts.push([p.lat, p.lon !== undefined ? p.lon : p.lng]);
+    }
+    pts.push([lat, lng]);
+    return pts;
+  }
+
+  function redrawAllFactSectors() {
+    factZonesLayer.clearLayers();
+    if (typeof mogsState === "undefined") return;
+    for (let i = 1; i <= 12; i++) {
+      const m = Reflect.get(mogsState, i);
+      if (!m || !m.blue || !m.factSector) continue;
+      const fs = m.factSector;
+      // Красный сектор запрета стрельбы (1000 м)
+      const banPts = buildSectorPolygon(m.blue.lat, m.blue.lng, 1000, fs.from, fs.to);
+      L.polygon(banPts, {
+        color: "#ef4444", weight: 2, fillColor: "#ef4444", fillOpacity: 0.32, interactive: false
+      }).addTo(factZonesLayer);
+      // Зелёный разрешённый сектор огня (1000 м)
+      const okPts = buildSectorPolygon(m.blue.lat, m.blue.lng, 1000, fs.to, fs.from);
+      L.polygon(okPts, {
+        color: "#22c55e", weight: 1.5, dashArray: "5 5", fillColor: "#22c55e", fillOpacity: 0.14, interactive: false
+      }).addTo(factZonesLayer);
+    }
+  }
+
+  // Переопределяем открытие окна для синей точки с запоминанием ID в window.__activeFactMogId
+  window.__openFactSectorModal = function(mogId) {
+    const m = Reflect.get(mogsState, mogId);
+    if (!m || !m.blue) return;
+    window.__activeFactMogId = mogId;
+    const ttl = document.getElementById("sectorModalTitle");
+    if (ttl) ttl.textContent = "Сектор запрета для МОГ-" + mogId + " (ФАКТ на месте)";
+    const curS = m.factSector || m.sector;
+    const fIn = document.getElementById("secFrom"), tIn = document.getElementById("secTo");
+    if (fIn) fIn.value = (curS && curS.from !== undefined) ? curS.from : "";
+    if (tIn) tIn.value = (curS && curS.to !== undefined) ? curS.to : "";
+    const mod = document.getElementById("sectorModal");
+    if (mod) mod.style.display = "block";
+  };
+
+  // Перехватываем нажатие кнопки "Поставить" в фазе capture (гарантированно срабатывает первым!)
+  const btnSave = document.getElementById("btnSaveSector");
+  if (btnSave && !btnSave.dataset.v18Hooked) {
+    btnSave.dataset.v18Hooked = "1";
+    btnSave.addEventListener("click", (ev) => {
+      if (!window.__activeFactMogId) return;
+      ev.stopImmediatePropagation();
+      ev.preventDefault();
+
+      const id = window.__activeFactMogId;
+      window.__activeFactMogId = null;
+      const m = Reflect.get(mogsState, id);
+      if (m && m.blue) {
+        if (typeof saveHistory === "function") saveHistory();
+        const fVal = document.getElementById("secFrom").value.trim();
+        const tVal = document.getElementById("secTo").value.trim();
+        if (fVal !== "" && tVal !== "") {
+          m.factSector = {
+            from: ((Number(fVal) % 360) + 360) % 360,
+            to: ((Number(tVal) % 360) + 360) % 360,
+            anchorLat: m.blue.lat,
+            anchorLng: m.blue.lng,
+            setTs: Date.now()
+          };
+          if (typeof hintText !== "undefined") hintText.textContent = "🛡 Сектор установлен на позицию МОГ-" + id + " (сброс при движении > 100 м).";
+        } else {
+          m.factSector = null;
+          m.factSectorClearedTs = Date.now();
+          if (typeof hintText !== "undefined") hintText.textContent = "🛡 Сектор для МОГ-" + id + " снят.";
+        }
+        document.getElementById("sectorModal").style.display = "none";
+        redrawAllFactSectors();
+        if (typeof broadcastState === "function") broadcastState();
+        if (typeof renderAll === "function") renderAll();
+      }
+    }, true);
+  }
+
+  const btnCancel = document.getElementById("btnCancelSector");
+  if (btnCancel) {
+    btnCancel.addEventListener("click", () => { window.__activeFactMogId = null; }, true);
+  }
+
+  // Периодически синхронизируем отрисовку секторов ФАКТ (и у Командира, и у МОГ)
+  setInterval(redrawAllFactSectors, 800);
+})();

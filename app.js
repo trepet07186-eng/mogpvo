@@ -293,7 +293,7 @@ map.on("click", (e) => { if (selectedTargetForAssign !== null) { selectedTargetF
     } else {
       const hdg = calcBearing(tempTargetStart.lat, tempTargetStart.lng, lat, lng);
       const spd = Number(document.getElementById("speedRange").value) || 200;
-      saveHistory(); targets.push({ id: Number(String(Date.now()).slice(-6) + String(getMyMogId() || 0).padStart(2, "0")), lat: tempTargetStart.lat, lng: tempTargetStart.lng, heading: hdg, speedKmh: spd, assignedMogId: null, createdTs: Date.now(), updatedTs: Date.now(), ownerRole: currentRole, moving: false });
+      saveHistory(); targets.push({ id: Number(String(Date.now()).slice(-6) + String(getMyMogId() || 0).padStart(2, "0")), lat: tempTargetStart.lat, lng: tempTargetStart.lng, heading: hdg, speedKmh: spd, assignedMogId: null, createdTs: Date.now(), updatedTs: Date.now(), ownerRole: currentRole, isLocalCreated: true, moving: false });
       map.removeLayer(tempTargetMarker); tempTargetMarker = null; tempTargetStart = null;
       setClickMode(currentRole === "cmd" ? "greenMog" : "simMoveMog");
       broadcastState(); renderAll();
@@ -352,7 +352,7 @@ document.getElementById("btnCalcTri").onclick = () => {
   const p1 = Reflect.get(mogsState, id1).blue || Reflect.get(mogsState, id1).green, p2 = Reflect.get(mogsState, id2).blue || Reflect.get(mogsState, id2).green;
   const hit = intersectBearings(p1, az1, p2, az2);
   if (!hit) { alert("Лучи не пересекаются!"); return; }
-  saveHistory(); targets.push({ id: Number(String(Date.now()).slice(-6) + String(getMyMogId() || 0).padStart(2, "0")), lat: hit.lat, lng: hit.lng, heading: Number(document.getElementById("triCourse").value) || 0, speedKmh: Number(document.getElementById("speedRange").value) || 200, assignedMogId: null, createdTs: Date.now(), updatedTs: Date.now(), ownerRole: currentRole, moving: false });
+  saveHistory(); targets.push({ id: Number(String(Date.now()).slice(-6) + String(getMyMogId() || 0).padStart(2, "0")), lat: hit.lat, lng: hit.lng, heading: Number(document.getElementById("triCourse").value) || 0, speedKmh: Number(document.getElementById("speedRange").value) || 200, assignedMogId: null, createdTs: Date.now(), updatedTs: Date.now(), ownerRole: currentRole, isLocalCreated: true, moving: false });
   document.getElementById("triModal").style.display = "none"; map.panTo(L.latLng(hit.lat, hit.lng));
   broadcastState(); renderAll();
 };
@@ -457,18 +457,31 @@ function wipeLocalTraces() {
 
 document.getElementById("btnClearTargets").onclick = () => {
   if (selectedTargetForAssign !== null) {
+    const selObj = targets.find((t) => t.id === selectedTargetForAssign);
+    if (selObj && !selObj.isLocalCreated && (selObj.ownerRole || "cmd") !== currentRole) {
+      hintText.textContent = "⚠️ Нельзя удалить чужую цель (выставлена другим абонентом).";
+      selectedTargetForAssign = null; updateClearTargetsBtn(); renderAll(); return;
+    }
     saveHistory();
     const delId = selectedTargetForAssign;
     targets = targets.filter((t) => t.id !== delId);
     if (!deletedTargetIds.includes(delId)) deletedTargetIds.push(delId);
     selectedTargetForAssign = null; updateClearTargetsBtn();
-    hintText.textContent = "🗑 Цель Ц-" + delId + " удалена.";
+    hintText.textContent = "🗑 Ваша цель Ц-" + delId + " удалена.";
     broadcastState(); renderAll(); return;
   }
-  if (!targets.length) return;
-  saveHistory(); targets = []; triRaysLayer.clearLayers();
-  lastTargetsClearTs = Date.now(); selectedTargetForAssign = null; updateClearTargetsBtn();
-  hintText.textContent = "🗑 Все цели сняты."; broadcastState(); renderAll();
+  const myTargets = targets.filter((t) => t.isLocalCreated || (t.ownerRole || "cmd") === currentRole);
+  if (!myTargets.length) {
+    hintText.textContent = "У вас нет своих выставленных целей для снятия.";
+    return;
+  }
+  saveHistory();
+  myTargets.forEach((mt) => { if (!deletedTargetIds.includes(mt.id)) deletedTargetIds.push(mt.id); });
+  targets = targets.filter((t) => !t.isLocalCreated && (t.ownerRole || "cmd") !== currentRole);
+  triRaysLayer.clearLayers();
+  selectedTargetForAssign = null; updateClearTargetsBtn();
+  hintText.textContent = "🗑 Ваши цели сняты (" + myTargets.length + " шт.).";
+  broadcastState(); renderAll();
 };
 
 document.getElementById("btnClearAll").onclick = async () => {
@@ -523,6 +536,12 @@ function applyIncomingRoom(roomData) {
       Object.keys(roomData.mogs).forEach((k) => {
         const id = Number(k), inc = Reflect.get(roomData.mogs, k), cur = Reflect.get(mogsState, id);
         if (inc && inc.blue && cur && (!cur.blue || cur.blue.lat !== inc.blue.lat || cur.blue.lng !== inc.blue.lng)) { cur.blue = inc.blue; changed = true; } if (inc && inc.factSectorClearedTs && cur && cur.factSector && inc.factSectorClearedTs > (cur.factSector.setTs || 0)) { cur.factSector = null; changed = true; }
+        if (inc && Array.isArray(inc.deletedTargetIds) && inc.deletedTargetIds.length > 0) {
+          inc.deletedTargetIds.forEach((did) => { if (!deletedTargetIds.includes(did)) deletedTargetIds.push(did); });
+          const prevCnt = targets.length;
+          targets = targets.filter((t) => !deletedTargetIds.includes(t.id));
+          if (targets.length !== prevCnt) changed = true;
+        }
         if (inc && Array.isArray(inc.targets)) {
           const senderRole = "mog_" + id;
           inc.targets.forEach((mt) => {
@@ -536,10 +555,12 @@ function applyIncomingRoom(roomData) {
               if (mt.id >= nextTargetId) nextTargetId = mt.id + 1;
               changed = true;
             } else {
+              const incTs = mt.updatedTs || 0;
+              const curTs = ex.updatedTs || 0;
               const drift = calcDistance(ex.lat, ex.lng, mt.lat, mt.lng);
-              if (ex.moving !== mt.moving || ex.heading !== mt.heading || ex.speedKmh !== mt.speedKmh || (!mt.moving && drift > 5) || drift > 280) {
+              if (ex.moving !== mt.moving || ex.heading !== mt.heading || ex.speedKmh !== mt.speedKmh || incTs > curTs || (!mt.moving && drift > 3)) {
                 ex.lat = mt.lat; ex.lng = mt.lng; ex.heading = mt.heading; ex.speedKmh = mt.speedKmh;
-                ex.moving = !!mt.moving; ex.updatedTs = mt.updatedTs || Date.now();
+                ex.moving = !!mt.moving; ex.updatedTs = incTs || Date.now();
                 changed = true;
               }
             }
@@ -588,7 +609,7 @@ if (bc) bc.onmessage = (ev) => {
   if (!d || d.sender === currentRole) return;
   if (d.resetTs) { applyIncomingRoom({ resetTs: d.resetTs }); return; }
   if (d.sender === "cmd") applyIncomingRoom({ cmd: { mogs: d.mogs, targets: d.targets, deletedTargetIds: d.deletedTargetIds, targetsClearedTs: d.targetsClearedTs } });
-  else { const mObj = {}, mid = d.sender.slice(4); Reflect.set(mObj, mid, { blue: Reflect.get(d.mogs, mid)?.blue || null, targets: d.targets || [] }); applyIncomingRoom({ mogs: mObj }); }
+  else { const mObj = {}, mid = d.sender.slice(4); Reflect.set(mObj, mid, { blue: Reflect.get(d.mogs, mid)?.blue || null, targets: d.targets || [], deletedTargetIds: d.deletedTargetIds || [] }); applyIncomingRoom({ mogs: mObj }); }
 };
 
 async function syncFirebase(pushMine) {
@@ -630,7 +651,7 @@ async function syncFirebase(pushMine) {
           const srvMog = await CryptoSync.decryptNode(Reflect.get(rawData.mogs, String(myId)), netRoom);
           if (srvMog && srvMog.blue) { myMog.blue = srvMog.blue; renderAll(); }
         }
-        const payload = await CryptoSync.encryptObj({ blue: (myMog && myMog.blue) ? myMog.blue : null, targets: targets.filter(t => (t.ownerRole || currentRole) === currentRole), arrivedTs: myMog?.arrivedTs || 0, factSectorClearedTs: myMog?.factSectorClearedTs || 0, ts: Date.now() }, netRoom);
+        const payload = await CryptoSync.encryptObj({ blue: (myMog && myMog.blue) ? myMog.blue : null, targets: targets.filter(t => t.isLocalCreated || (t.ownerRole || currentRole) === currentRole), arrivedTs: myMog?.arrivedTs || 0, deletedTargetIds: deletedTargetIds, factSectorClearedTs: myMog?.factSectorClearedTs || 0, ts: Date.now() }, netRoom);
         const r2 = await fetch(roomBase + "/mogs/" + myId + ".json", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
         if (!r2.ok) throw new Error("HTTP " + r2.status);
         txCount++;

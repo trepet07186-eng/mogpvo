@@ -268,7 +268,7 @@ map.on("click", (e) => { if (selectedTargetForAssign !== null) { selectedTargetF
     } else {
       const hdg = calcBearing(tempTargetStart.lat, tempTargetStart.lng, lat, lng);
       const spd = Number(document.getElementById("speedRange").value) || 200;
-      saveHistory(); targets.push({ id: nextTargetId++, lat: tempTargetStart.lat, lng: tempTargetStart.lng, heading: hdg, speedKmh: spd, assignedMogId: null, createdTs: Date.now() });
+      saveHistory(); targets.push({ id: nextTargetId++, lat: tempTargetStart.lat, lng: tempTargetStart.lng, heading: hdg, speedKmh: spd, assignedMogId: null, createdTs: Date.now(), updatedTs: Date.now(), ownerRole: currentRole, moving: false });
       map.removeLayer(tempTargetMarker); tempTargetMarker = null; tempTargetStart = null;
       setClickMode(currentRole === "cmd" ? "greenMog" : "simMoveMog");
       broadcastState(); renderAll();
@@ -303,7 +303,7 @@ document.getElementById("btnCalcTri").onclick = () => {
   const p1 = Reflect.get(mogsState, id1).blue || Reflect.get(mogsState, id1).green, p2 = Reflect.get(mogsState, id2).blue || Reflect.get(mogsState, id2).green;
   const hit = intersectBearings(p1, az1, p2, az2);
   if (!hit) { alert("Лучи не пересекаются!"); return; }
-  saveHistory(); targets.push({ id: nextTargetId++, lat: hit.lat, lng: hit.lng, heading: Number(document.getElementById("triCourse").value) || 0, speedKmh: Number(document.getElementById("speedRange").value) || 200, assignedMogId: null, createdTs: Date.now() });
+  saveHistory(); targets.push({ id: nextTargetId++, lat: hit.lat, lng: hit.lng, heading: Number(document.getElementById("triCourse").value) || 0, speedKmh: Number(document.getElementById("speedRange").value) || 200, assignedMogId: null, createdTs: Date.now(), updatedTs: Date.now(), ownerRole: currentRole, moving: false });
   document.getElementById("triModal").style.display = "none"; map.panTo(L.latLng(hit.lat, hit.lng));
   broadcastState(); renderAll();
 };
@@ -408,18 +408,31 @@ function wipeLocalTraces() {
 
 document.getElementById("btnClearTargets").onclick = () => {
   if (selectedTargetForAssign !== null) {
+    const selObj = targets.find((t) => t.id === selectedTargetForAssign);
+    if (selObj && (selObj.ownerRole || "cmd") !== currentRole) {
+      hintText.textContent = "⚠️ Нельзя удалить чужую цель (выставлена другим абонентом).";
+      selectedTargetForAssign = null; updateClearTargetsBtn(); renderAll(); return;
+    }
     saveHistory();
     const delId = selectedTargetForAssign;
     targets = targets.filter((t) => t.id !== delId);
     if (!deletedTargetIds.includes(delId)) deletedTargetIds.push(delId);
     selectedTargetForAssign = null; updateClearTargetsBtn();
-    hintText.textContent = "🗑 Цель Ц-" + delId + " удалена.";
+    hintText.textContent = "🗑 Ваша цель Ц-" + delId + " удалена.";
     broadcastState(); renderAll(); return;
   }
-  if (!targets.length) return;
-  saveHistory(); targets = []; triRaysLayer.clearLayers();
-  lastTargetsClearTs = Date.now(); selectedTargetForAssign = null; updateClearTargetsBtn();
-  hintText.textContent = "🗑 Все цели сняты."; broadcastState(); renderAll();
+  const myTargets = targets.filter((t) => (t.ownerRole || "cmd") === currentRole);
+  if (!myTargets.length) {
+    hintText.textContent = "У вас нет своих выставленных целей для снятия.";
+    return;
+  }
+  saveHistory();
+  myTargets.forEach((mt) => { if (!deletedTargetIds.includes(mt.id)) deletedTargetIds.push(mt.id); });
+  targets = targets.filter((t) => (t.ownerRole || "cmd") !== currentRole);
+  triRaysLayer.clearLayers();
+  selectedTargetForAssign = null; updateClearTargetsBtn();
+  hintText.textContent = "🗑 Ваши цели сняты (" + myTargets.length + " шт.).";
+  broadcastState(); renderAll();
 };
 
 document.getElementById("btnClearAll").onclick = async () => {
@@ -475,11 +488,29 @@ function applyIncomingRoom(roomData) {
         const id = Number(k), inc = Reflect.get(roomData.mogs, k), cur = Reflect.get(mogsState, id);
         if (inc && inc.blue && cur && (!cur.blue || cur.blue.lat !== inc.blue.lat || cur.blue.lng !== inc.blue.lng)) { cur.blue = inc.blue; changed = true; }
         if (inc && Array.isArray(inc.targets)) {
+          const senderRole = "mog_" + id;
           inc.targets.forEach((mt) => {
-            if ((mt.createdTs || 0) > lastTargetsClearTs && !deletedTargetIds.includes(mt.id) && !targets.some((t) => t.id === mt.id)) {
-              targets.push(mt); if (mt.id >= nextTargetId) nextTargetId = mt.id + 1; changed = true;
+            if ((mt.createdTs || 0) <= lastTargetsClearTs || deletedTargetIds.includes(mt.id)) return;
+            const tOwner = mt.ownerRole || senderRole;
+            if (tOwner !== senderRole) return;
+            const ex = targets.find((t) => t.id === mt.id);
+            if (!ex) {
+              targets.push(Object.assign({}, mt, { ownerRole: tOwner }));
+              if (mt.id >= nextTargetId) nextTargetId = mt.id + 1;
+              changed = true;
+            } else {
+              const drift = haversineM(ex.lat, ex.lon, mt.lat, mt.lon);
+              if (ex.moving !== mt.moving || ex.course !== mt.course || ex.speed !== mt.speed || (!mt.moving && drift > 5) || drift > 280) {
+                ex.lat = mt.lat; ex.lon = mt.lon; ex.course = mt.course; ex.speed = mt.speed;
+                ex.moving = !!mt.moving; ex.updatedTs = mt.updatedTs || Date.now();
+                changed = true;
+              }
             }
           });
+          // Удаляем цели этого МОГ, если он сам их снял
+          const beforeLen = targets.length;
+          targets = targets.filter((t) => t.ownerRole !== senderRole || inc.targets.some((mt) => mt.id === t.id));
+          if (targets.length !== beforeLen) changed = true;
         }
       });
     }
@@ -498,10 +529,25 @@ function applyIncomingRoom(roomData) {
       const cmdDelIds = Array.isArray(roomData.cmd.deletedTargetIds) ? roomData.cmd.deletedTargetIds : [];
       deletedTargetIds = Array.from(new Set(deletedTargetIds.concat(cmdDelIds)));
       const cmdTargets = Array.isArray(roomData.cmd.targets) ? roomData.cmd.targets : [];
-      const myLocalNew = targets.filter((lt) => (lt.createdTs || 0) > lastTargetsClearTs && !deletedTargetIds.includes(lt.id) && !cmdTargets.some((ct) => ct.id === lt.id));
-      const merged = cmdTargets.filter((ct) => !deletedTargetIds.includes(ct.id)).concat(myLocalNew);
-      if (JSON.stringify(targets) !== JSON.stringify(merged)) {
-        targets = merged;
+      const validCmd = cmdTargets.filter((ct) => !deletedTargetIds.includes(ct.id) && (ct.ownerRole || "cmd") !== currentRole);
+      validCmd.forEach((ct) => {
+        const ex = targets.find((t) => t.id === ct.id);
+        if (!ex) {
+          targets.push(Object.assign({}, ct, { ownerRole: ct.ownerRole || "cmd" }));
+          if (ct.id >= nextTargetId) nextTargetId = ct.id + 1;
+          changed = true;
+        } else {
+          const drift = haversineM(ex.lat, ex.lon, ct.lat, ct.lon);
+          if (ex.assignedMogId !== ct.assignedMogId || ex.moving !== ct.moving || ex.course !== ct.course || ex.speed !== ct.speed || (!ct.moving && drift > 5) || drift > 280) {
+            ex.lat = ct.lat; ex.lon = ct.lon; ex.course = ct.course; ex.speed = ct.speed;
+            ex.moving = !!ct.moving; ex.assignedMogId = ct.assignedMogId || null; ex.updatedTs = ct.updatedTs || Date.now();
+            changed = true;
+          }
+        }
+      });
+      const prevLen = targets.length;
+      targets = targets.filter((t) => (t.ownerRole || "cmd") === currentRole || validCmd.some((ct) => ct.id === t.id));
+      if (targets.length !== prevLen) {
         if (selectedTargetForAssign && !targets.some((t) => t.id === selectedTargetForAssign)) { selectedTargetForAssign = null; updateClearTargetsBtn(); }
         changed = true;
       }
@@ -558,7 +604,7 @@ async function syncFirebase(pushMine) {
         txCount++;
       } else {
         const myId = getMyMogId(), myMog = Reflect.get(mogsState, myId);
-        const payload = await CryptoSync.encryptObj({ blue: (myMog && myMog.blue) ? myMog.blue : null, targets: targets, arrivedTs: myMog?.arrivedTs || 0, ts: Date.now() }, netRoom);
+        const payload = await CryptoSync.encryptObj({ blue: (myMog && myMog.blue) ? myMog.blue : null, targets: targets.filter(t => (t.ownerRole || currentRole) === currentRole), arrivedTs: myMog?.arrivedTs || 0, ts: Date.now() }, netRoom);
         const r2 = await fetch(roomBase + "/mogs/" + myId + ".json", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
         if (!r2.ok) throw new Error("HTTP " + r2.status);
         txCount++;
@@ -1062,7 +1108,7 @@ renderAll();
     audio.onended = finish; audio.onerror = finish;
     setTimeout(() => { audio.play().catch(finish); }, 100);
   }
-  async function pollPtt() {
+  async function pollPtt() { if (Date.now() < pttMutedUntil) return;
     if (!netRoom || !netRoomHash || isPttPolling) return;
     if (lastPttRoom !== netRoomHash) {
       lastPttRoom = netRoomHash;
@@ -1198,13 +1244,18 @@ renderAll();
   btnPtt.addEventListener("pointercancel", stopPtt);
   btnPtt.addEventListener("pointerleave", (e) => { if (e.buttons === 0 && mediaRecorder && mediaRecorder.state === "recording") stopPtt(e); });
 
+  let pttMutedUntil = 0;
   const origClearBtn = document.getElementById("btnClearAll");
   if (origClearBtn) {
     origClearBtn.addEventListener("click", () => {
+      pttMutedUntil = Date.now() + 6000;
+      playQueue = []; isPlaying = false; firstSync = true;
+      document.querySelectorAll("audio").forEach(a => { try { a.pause(); a.src = ""; } catch(e){} });
+      btnPtt.classList.remove("receiving"); pttFabLbl.textContent = "PTT";
+      pttMsgList.innerHTML = ""; pttCount.textContent = "0";
       if (netRoomHash) {
         const ts = Date.now();
-        lastPttResetTs = ts; playedIds.clear(); playQueue = [];
-        pttMsgList.innerHTML = ""; pttCount.textContent = "0";
+        lastPttResetTs = ts;
         fetch(PTT_FB_URL + netRoomHash + ".json", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ resetTs: ts }) })
           .then(() => setTimeout(() => fetch(PTT_FB_URL + netRoomHash + ".json", { method: "DELETE" }).catch(() => {}), 3500))
           .catch(() => {});
@@ -1265,6 +1316,92 @@ try { if (screen.orientation && screen.orientation.unlock) screen.orientation.un
         const myId = typeof getMyMogId === "function" ? getMyMogId() : null;
         const hasMyAssign = myId && Array.isArray(targets) && targets.some(t => t.assignedMogId === myId);
         btnTgt.classList.toggle("alert", !!hasMyAssign);
+      }
+    };
+  }
+})();
+
+// === УСТАНОВКА СЕКТОРА ЗАПРЕТА СТРЕЛЬБЫ НА ФАКТИЧЕСКУЮ ПОЗИЦИЮ МОГ (СИНИЙ МАРКЕР) ===
+(function initSectorOnFactPos() {
+  function openFactSectorDialog(mogId) {
+    const m = Reflect.get(mogsState, mogId);
+    if (!m || (!m.blue && !m.green)) return;
+    if (typeof pendingSectorMogId !== "undefined") pendingSectorMogId = mogId;
+    if (typeof pendingGreenPos !== "undefined") pendingGreenPos = m.green ? { lat: m.green.lat, lng: m.green.lng } : null;
+    const ttl = document.getElementById("sectorModalTitle");
+    if (ttl) ttl.textContent = "Сектор запрета для МОГ-" + mogId + (m.green ? " (ПЛАН)" : " (ФАКТ на месте)");
+    const fIn = document.getElementById("secFrom"), tIn = document.getElementById("secTo");
+    if (fIn) fIn.value = (m.sector && m.sector.from !== undefined) ? m.sector.from : "";
+    if (tIn) tIn.value = (m.sector && m.sector.to !== undefined) ? m.sector.to : "";
+    const mod = document.getElementById("sectorModal");
+    if (mod) mod.style.display = "block";
+  }
+
+  // Перехватываем сохранение сектора: если плановой точки нет, сохраняем сектор на фактическую (blue)
+  const btnSave = document.getElementById("btnSaveSector");
+  if (btnSave) {
+    const oldSave = btnSave.onclick;
+    btnSave.onclick = () => {
+      if (typeof pendingSectorMogId !== "undefined" && pendingSectorMogId) {
+        const m = Reflect.get(mogsState, pendingSectorMogId);
+        if (m && !m.green && !(typeof pendingGreenPos !== "undefined" && pendingGreenPos)) {
+          if (typeof saveHistory === "function") saveHistory();
+          const fVal = document.getElementById("secFrom").value.trim();
+          const tVal = document.getElementById("secTo").value.trim();
+          if (fVal !== "" && tVal !== "") {
+            m.sector = { from: ((Number(fVal) % 360) + 360) % 360, to: ((Number(tVal) % 360) + 360) % 360 };
+            if (typeof hintText !== "undefined") hintText.textContent = "🛡 Сектор запрета установлен на фактическую позицию МОГ-" + pendingSectorMogId + ".";
+          } else {
+            m.sector = null;
+            if (typeof hintText !== "undefined") hintText.textContent = "🛡 Сектор запрета для МОГ-" + pendingSectorMogId + " снят.";
+          }
+          pendingSectorMogId = null;
+          document.getElementById("sectorModal").style.display = "none";
+          if (typeof broadcastState === "function") broadcastState();
+          if (typeof renderAll === "function") renderAll();
+          return;
+        }
+      }
+      if (typeof oldSave === "function") oldSave();
+    };
+  }
+
+  // После каждой отрисовки МОГ вешаем клик на синий маркер (ФАКТ) и отрисовываем сектор вокруг blue, если нет green
+  const origRenderMogs = window.renderMogs;
+  if (typeof origRenderMogs === "function") {
+    window.renderMogs = function() {
+      origRenderMogs();
+      if (typeof mogsLayer === "undefined" || typeof currentRole === "undefined") return;
+      for (let i = 1; i <= 12; i++) {
+        const m = Reflect.get(mogsState, i);
+        if (!m || !m.blue) continue;
+        // Если плановой позиции нет, но задан сектор запрета — рисуем сектор от фактической точки стояния (blue)
+        if (!m.green && m.sector && typeof drawSectorZones === "function") {
+          drawSectorZones(m.blue.lat, m.blue.lng, m.sector, i);
+        }
+        // Для командира добавляем кликабельную зону по фактической позиции МОГ для быстрого задания сектора
+        if (currentRole === "cmd" && typeof L !== "undefined") {
+          const hit = L.circleMarker([m.blue.lat, m.blue.lng], {
+            radius: 16, color: "transparent", fillColor: "transparent", fillOpacity: 0, weight: 0
+          }).addTo(mogsLayer);
+          hit.on("click", (ev) => {
+            L.DomEvent.stopPropagation(ev);
+            if (typeof clickMode !== "undefined" && clickMode === "assign" && typeof selectedTargetForAssign !== "undefined" && selectedTargetForAssign) {
+              const tg = targets.find((t) => t.id === selectedTargetForAssign);
+              if (tg) {
+                if (typeof saveHistory === "function") saveHistory();
+                tg.assignedMogId = i;
+                selectedTargetForAssign = null;
+                if (typeof updateClearTargetsBtn === "function") updateClearTargetsBtn();
+                if (typeof hintText !== "undefined") hintText.textContent = "🎯 Цель Ц-" + tg.id + " назначена МОГ-" + i + ".";
+                if (typeof broadcastState === "function") broadcastState();
+                if (typeof renderAll === "function") renderAll();
+              }
+              return;
+            }
+            openFactSectorDialog(i);
+          });
+        }
       }
     };
   }

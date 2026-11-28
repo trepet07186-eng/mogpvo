@@ -78,7 +78,7 @@ document.getElementById("mapTheme").onchange = (e) => {
 };
 
 let mogsState = {};
-for (let i = 1; i <= 12; i++) Reflect.set(mogsState, i, { id: i, blue: null, green: null, sector: null });
+for (let i = 1; i <= 12; i++) Reflect.set(mogsState, i, { id: i, blue: null, green: null, sector: null, factSector: null });
 let targets = new Array(), nextTargetId = 1, isDay = true, targetsMoving = false;
 let currentRole = "cmd", clickMode = "greenMog";
 let pendingGreenPt = null, tempTargetStart = null, tempTargetMarker = null, selectedTargetForAssign = null;
@@ -225,8 +225,19 @@ document.getElementById("roleSelect").onchange = (e) => {
   for (let i = 1; i <= 12; i++) {
     const m = Reflect.get(mogsState, i);
     if (!m || !m.blue) continue;
-    if (!m.green && m.sector && typeof drawSectorZones === "function") {
-      drawSectorZones(m.blue.lat, m.blue.lng, m.sector, i);
+    if (m.factSector && m.factSector.anchorLat !== undefined) {
+      const movedM = haversineM(m.blue.lat, m.blue.lng, m.factSector.anchorLat, m.factSector.anchorLng);
+      if (movedM > 100) {
+        m.factSector = null;
+        m.factSectorClearedTs = Date.now();
+        if (currentRole === "mog_" + i) {
+          hintText.textContent = "🛡 Сектор позиции «на месте» сброшен (смещение > 100 м).";
+          setTimeout(() => { if (typeof broadcastState === "function") broadcastState(); }, 50);
+        }
+      }
+    }
+    if (m.factSector && typeof drawSectorZones === "function") {
+      drawSectorZones(m.blue.lat, m.blue.lng, m.factSector, i);
     }
     if (currentRole === "cmd" && typeof mogsLayer !== "undefined") {
       const hitCircle = L.circleMarker([m.blue.lat, m.blue.lng], {
@@ -432,7 +443,7 @@ function wipeLocalTraces() {
   undoStack = []; targets = []; deletedTargetIds = []; selectedTargetForAssign = null; nextTargetId = 1;
   window._cachedRouteCoords = null; lastRouteKey = "";
   updateClearTargetsBtn(); triRaysLayer.clearLayers(); routesLayer.clearLayers();
-  for (let i = 1; i <= 12; i++) Reflect.set(mogsState, i, { id: i, blue: null, green: null, sector: null });
+  for (let i = 1; i <= 12; i++) Reflect.set(mogsState, i, { id: i, blue: null, green: null, sector: null, factSector: null });
   try { localStorage.clear(); sessionStorage.clear(); } catch (e) {}
 }
 
@@ -516,7 +527,7 @@ function applyIncomingRoom(roomData) {
     if (roomData.mogs && typeof roomData.mogs === "object") {
       Object.keys(roomData.mogs).forEach((k) => {
         const id = Number(k), inc = Reflect.get(roomData.mogs, k), cur = Reflect.get(mogsState, id);
-        if (inc && inc.blue && cur && (!cur.blue || cur.blue.lat !== inc.blue.lat || cur.blue.lng !== inc.blue.lng)) { cur.blue = inc.blue; changed = true; }
+        if (inc && inc.blue && cur && (!cur.blue || cur.blue.lat !== inc.blue.lat || cur.blue.lng !== inc.blue.lng)) { cur.blue = inc.blue; changed = true; } if (inc && inc.factSectorClearedTs && cur && cur.factSector && inc.factSectorClearedTs > (cur.factSector.setTs || 0)) { cur.factSector = null; changed = true; }
         if (inc && Array.isArray(inc.targets)) {
           const senderRole = "mog_" + id;
           inc.targets.forEach((mt) => {
@@ -551,8 +562,8 @@ function applyIncomingRoom(roomData) {
       for (let i = 1; i <= 12; i++) {
         const inc = Reflect.get(cMogs, String(i)), cur = Reflect.get(mogsState, i);
         if (!cur) continue;
-        const newG = inc ? (inc.green || null) : null, newS = inc ? (inc.sector || null) : null;
-        if (JSON.stringify(cur.green) !== JSON.stringify(newG) || JSON.stringify(cur.sector) !== JSON.stringify(newS)) { cur.green = newG; cur.sector = newS; changed = true; }
+        const newG = inc ? (inc.green || null) : null, newS = inc ? (inc.sector || null) : null, newFS = inc ? (inc.factSector || null) : null;
+        if (JSON.stringify(cur.green) !== JSON.stringify(newG) || JSON.stringify(cur.sector) !== JSON.stringify(newS) || JSON.stringify(cur.factSector) !== JSON.stringify(newFS)) { cur.green = newG; cur.sector = newS; cur.factSector = newFS; changed = true; }
       }
       const cmdClearTs = roomData.cmd.targetsClearedTs || 0;
       if (cmdClearTs > lastTargetsClearTs) { lastTargetsClearTs = cmdClearTs; targets = []; deletedTargetIds = []; changed = true; }
@@ -634,7 +645,7 @@ async function syncFirebase(pushMine) {
         txCount++;
       } else {
         const myId = getMyMogId(), myMog = Reflect.get(mogsState, myId);
-        const payload = await CryptoSync.encryptObj({ blue: (myMog && myMog.blue) ? myMog.blue : null, targets: targets.filter(t => (t.ownerRole || currentRole) === currentRole), arrivedTs: myMog?.arrivedTs || 0, ts: Date.now() }, netRoom);
+        const payload = await CryptoSync.encryptObj({ blue: (myMog && myMog.blue) ? myMog.blue : null, targets: targets.filter(t => (t.ownerRole || currentRole) === currentRole), arrivedTs: myMog?.arrivedTs || 0, factSectorClearedTs: myMog?.factSectorClearedTs || 0, ts: Date.now() }, netRoom);
         const r2 = await fetch(roomBase + "/mogs/" + myId + ".json", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
         if (!r2.ok) throw new Error("HTTP " + r2.status);
         txCount++;
@@ -1353,38 +1364,55 @@ try { if (screen.orientation && screen.orientation.unlock) screen.orientation.un
 
 
 
+window.__editingFactMogId = null;
 window.__openFactSectorModal = function(mogId) {
   const m = Reflect.get(mogsState, mogId);
-  if (!m || (!m.blue && !m.green)) return;
+  if (!m || !m.blue) return;
+  window.__editingFactMogId = mogId;
   pendingSectorMogId = mogId;
-  pendingGreenPos = m.green ? { lat: m.green.lat, lng: m.green.lng } : null;
+  pendingGreenPos = null;
   const ttl = document.getElementById("sectorModalTitle");
-  if (ttl) ttl.textContent = "Сектор запрета для МОГ-" + mogId + (m.green ? " (ПЛАН)" : " (ФАКТ на месте)");
+  if (ttl) ttl.textContent = "Сектор запрета для МОГ-" + mogId + " (ФАКТ на месте, автосброс >100м)";
+  const curS = m.factSector || m.sector;
   const fIn = document.getElementById("secFrom"), tIn = document.getElementById("secTo");
-  if (fIn) fIn.value = (m.sector && m.sector.from !== undefined) ? m.sector.from : "";
-  if (tIn) tIn.value = (m.sector && m.sector.to !== undefined) ? m.sector.to : "";
+  if (fIn) fIn.value = (curS && curS.from !== undefined) ? curS.from : "";
+  if (tIn) tIn.value = (curS && curS.to !== undefined) ? curS.to : "";
   const mod = document.getElementById("sectorModal");
   if (mod) mod.style.display = "block";
 };
 
 (function hookSaveSectorForFact() {
   const btnSave = document.getElementById("btnSaveSector");
+  const btnCancel = document.getElementById("btnCancelSector");
+  if (btnCancel) {
+    const oldCancel = btnCancel.onclick;
+    btnCancel.onclick = () => { window.__editingFactMogId = null; if (typeof oldCancel === "function") oldCancel(); };
+  }
   if (!btnSave || btnSave.dataset.factHooked) return;
   btnSave.dataset.factHooked = "1";
   const oldSave = btnSave.onclick;
   btnSave.onclick = () => {
-    if (pendingSectorMogId) {
-      const m = Reflect.get(mogsState, pendingSectorMogId);
-      if (m && !m.green && !pendingGreenPos) {
+    if (window.__editingFactMogId) {
+      const id = window.__editingFactMogId;
+      window.__editingFactMogId = null;
+      const m = Reflect.get(mogsState, id);
+      if (m && m.blue) {
         if (typeof saveHistory === "function") saveHistory();
         const fVal = document.getElementById("secFrom").value.trim();
         const tVal = document.getElementById("secTo").value.trim();
         if (fVal !== "" && tVal !== "") {
-          m.sector = { from: ((Number(fVal) % 360) + 360) % 360, to: ((Number(tVal) % 360) + 360) % 360 };
-          hintText.textContent = "🛡 Сектор запрета установлен на фактическую позицию МОГ-" + pendingSectorMogId + ".";
+          m.factSector = {
+            from: ((Number(fVal) % 360) + 360) % 360,
+            to: ((Number(tVal) % 360) + 360) % 360,
+            anchorLat: m.blue.lat,
+            anchorLng: m.blue.lng,
+            setTs: Date.now()
+          };
+          hintText.textContent = "🛡 Сектор установлен на позицию МОГ-" + id + " (сбросится при смещении > 100 м).";
         } else {
-          m.sector = null;
-          hintText.textContent = "🛡 Сектор запрета для МОГ-" + pendingSectorMogId + " снят.";
+          m.factSector = null;
+          m.factSectorClearedTs = Date.now();
+          hintText.textContent = "🛡 Сектор позиции «на месте» для МОГ-" + id + " снят.";
         }
         pendingSectorMogId = null;
         document.getElementById("sectorModal").style.display = "none";

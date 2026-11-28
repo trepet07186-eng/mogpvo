@@ -293,7 +293,7 @@ map.on("click", (e) => { if (selectedTargetForAssign !== null) { selectedTargetF
     } else {
       const hdg = calcBearing(tempTargetStart.lat, tempTargetStart.lng, lat, lng);
       const spd = Number(document.getElementById("speedRange").value) || 200;
-      saveHistory(); targets.push({ id: nextTargetId++, lat: tempTargetStart.lat, lng: tempTargetStart.lng, heading: hdg, speedKmh: spd, assignedMogId: null, createdTs: Date.now(), updatedTs: Date.now(), ownerRole: currentRole, moving: false });
+      saveHistory(); targets.push({ id: Number(String(Date.now()).slice(-6) + String(getMyMogId() || 0).padStart(2, "0")), lat: tempTargetStart.lat, lng: tempTargetStart.lng, heading: hdg, speedKmh: spd, assignedMogId: null, createdTs: Date.now(), updatedTs: Date.now(), ownerRole: currentRole, moving: false });
       map.removeLayer(tempTargetMarker); tempTargetMarker = null; tempTargetStart = null;
       setClickMode(currentRole === "cmd" ? "greenMog" : "simMoveMog");
       broadcastState(); renderAll();
@@ -352,7 +352,7 @@ document.getElementById("btnCalcTri").onclick = () => {
   const p1 = Reflect.get(mogsState, id1).blue || Reflect.get(mogsState, id1).green, p2 = Reflect.get(mogsState, id2).blue || Reflect.get(mogsState, id2).green;
   const hit = intersectBearings(p1, az1, p2, az2);
   if (!hit) { alert("Лучи не пересекаются!"); return; }
-  saveHistory(); targets.push({ id: nextTargetId++, lat: hit.lat, lng: hit.lng, heading: Number(document.getElementById("triCourse").value) || 0, speedKmh: Number(document.getElementById("speedRange").value) || 200, assignedMogId: null, createdTs: Date.now(), updatedTs: Date.now(), ownerRole: currentRole, moving: false });
+  saveHistory(); targets.push({ id: Number(String(Date.now()).slice(-6) + String(getMyMogId() || 0).padStart(2, "0")), lat: hit.lat, lng: hit.lng, heading: Number(document.getElementById("triCourse").value) || 0, speedKmh: Number(document.getElementById("speedRange").value) || 200, assignedMogId: null, createdTs: Date.now(), updatedTs: Date.now(), ownerRole: currentRole, moving: false });
   document.getElementById("triModal").style.display = "none"; map.panTo(L.latLng(hit.lat, hit.lng));
   broadcastState(); renderAll();
 };
@@ -528,7 +528,8 @@ function applyIncomingRoom(roomData) {
           inc.targets.forEach((mt) => {
             if ((mt.createdTs || 0) <= lastTargetsClearTs || deletedTargetIds.includes(mt.id)) return;
             const owner = mt.ownerRole || senderRole;
-            if (owner !== senderRole) return;
+            if (owner !== senderRole || owner === "cmd") return;
+            if (targets.some((t) => t.id === mt.id && (t.ownerRole || "cmd") === "cmd")) return;
             const ex = targets.find((t) => t.id === mt.id);
             if (!ex) {
               targets.push(Object.assign({}, mt, { ownerRole: owner }));

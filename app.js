@@ -222,6 +222,36 @@ document.getElementById("roleSelect").onchange = (e) => {
     if (m && (m.blue || m.green)) map.panTo(L.latLng((m.blue || m.green).lat, (m.blue || m.green).lng));
   }
   renderAll();
+  for (let i = 1; i <= 12; i++) {
+    const m = Reflect.get(mogsState, i);
+    if (!m || !m.blue) continue;
+    if (!m.green && m.sector && typeof drawSectorZones === "function") {
+      drawSectorZones(m.blue.lat, m.blue.lng, m.sector, i);
+    }
+    if (currentRole === "cmd" && typeof mogsLayer !== "undefined") {
+      const hitCircle = L.circleMarker([m.blue.lat, m.blue.lng], {
+        radius: 20, color: "#38bdf8", weight: 1, opacity: 0.35, fillColor: "#38bdf8", fillOpacity: 0.08
+      }).addTo(mogsLayer);
+      const onFactClick = (ev) => {
+        L.DomEvent.stopPropagation(ev);
+        if (clickMode === "assign" && selectedTargetForAssign) {
+          const tg = targets.find((t) => t.id === selectedTargetForAssign);
+          if (tg) {
+            if (typeof saveHistory === "function") saveHistory();
+            tg.assignedMogId = i;
+            selectedTargetForAssign = null;
+            if (typeof updateClearTargetsBtn === "function") updateClearTargetsBtn();
+            hintText.textContent = "🎯 Цель Ц-" + tg.id + " назначена МОГ-" + i + ".";
+            broadcastState();
+            renderAll();
+          }
+          return;
+        }
+        window.__openFactSectorModal(i);
+      };
+      hitCircle.on("click", onFactClick);
+    }
+  }
 };
 
 function setClickMode(m) {
@@ -1321,88 +1351,48 @@ try { if (screen.orientation && screen.orientation.unlock) screen.orientation.un
   }
 })();
 
-// === УСТАНОВКА СЕКТОРА ЗАПРЕТА СТРЕЛЬБЫ НА ФАКТИЧЕСКУЮ ПОЗИЦИЮ МОГ (СИНИЙ МАРКЕР) ===
-(function initSectorOnFactPos() {
-  function openFactSectorDialog(mogId) {
-    const m = Reflect.get(mogsState, mogId);
-    if (!m || (!m.blue && !m.green)) return;
-    if (typeof pendingSectorMogId !== "undefined") pendingSectorMogId = mogId;
-    if (typeof pendingGreenPos !== "undefined") pendingGreenPos = m.green ? { lat: m.green.lat, lng: m.green.lng } : null;
-    const ttl = document.getElementById("sectorModalTitle");
-    if (ttl) ttl.textContent = "Сектор запрета для МОГ-" + mogId + (m.green ? " (ПЛАН)" : " (ФАКТ на месте)");
-    const fIn = document.getElementById("secFrom"), tIn = document.getElementById("secTo");
-    if (fIn) fIn.value = (m.sector && m.sector.from !== undefined) ? m.sector.from : "";
-    if (tIn) tIn.value = (m.sector && m.sector.to !== undefined) ? m.sector.to : "";
-    const mod = document.getElementById("sectorModal");
-    if (mod) mod.style.display = "block";
-  }
 
-  // Перехватываем сохранение сектора: если плановой точки нет, сохраняем сектор на фактическую (blue)
+
+window.__openFactSectorModal = function(mogId) {
+  const m = Reflect.get(mogsState, mogId);
+  if (!m || (!m.blue && !m.green)) return;
+  pendingSectorMogId = mogId;
+  pendingGreenPos = m.green ? { lat: m.green.lat, lng: m.green.lng } : null;
+  const ttl = document.getElementById("sectorModalTitle");
+  if (ttl) ttl.textContent = "Сектор запрета для МОГ-" + mogId + (m.green ? " (ПЛАН)" : " (ФАКТ на месте)");
+  const fIn = document.getElementById("secFrom"), tIn = document.getElementById("secTo");
+  if (fIn) fIn.value = (m.sector && m.sector.from !== undefined) ? m.sector.from : "";
+  if (tIn) tIn.value = (m.sector && m.sector.to !== undefined) ? m.sector.to : "";
+  const mod = document.getElementById("sectorModal");
+  if (mod) mod.style.display = "block";
+};
+
+(function hookSaveSectorForFact() {
   const btnSave = document.getElementById("btnSaveSector");
-  if (btnSave) {
-    const oldSave = btnSave.onclick;
-    btnSave.onclick = () => {
-      if (typeof pendingSectorMogId !== "undefined" && pendingSectorMogId) {
-        const m = Reflect.get(mogsState, pendingSectorMogId);
-        if (m && !m.green && !(typeof pendingGreenPos !== "undefined" && pendingGreenPos)) {
-          if (typeof saveHistory === "function") saveHistory();
-          const fVal = document.getElementById("secFrom").value.trim();
-          const tVal = document.getElementById("secTo").value.trim();
-          if (fVal !== "" && tVal !== "") {
-            m.sector = { from: ((Number(fVal) % 360) + 360) % 360, to: ((Number(tVal) % 360) + 360) % 360 };
-            if (typeof hintText !== "undefined") hintText.textContent = "🛡 Сектор запрета установлен на фактическую позицию МОГ-" + pendingSectorMogId + ".";
-          } else {
-            m.sector = null;
-            if (typeof hintText !== "undefined") hintText.textContent = "🛡 Сектор запрета для МОГ-" + pendingSectorMogId + " снят.";
-          }
-          pendingSectorMogId = null;
-          document.getElementById("sectorModal").style.display = "none";
-          if (typeof broadcastState === "function") broadcastState();
-          if (typeof renderAll === "function") renderAll();
-          return;
+  if (!btnSave || btnSave.dataset.factHooked) return;
+  btnSave.dataset.factHooked = "1";
+  const oldSave = btnSave.onclick;
+  btnSave.onclick = () => {
+    if (pendingSectorMogId) {
+      const m = Reflect.get(mogsState, pendingSectorMogId);
+      if (m && !m.green && !pendingGreenPos) {
+        if (typeof saveHistory === "function") saveHistory();
+        const fVal = document.getElementById("secFrom").value.trim();
+        const tVal = document.getElementById("secTo").value.trim();
+        if (fVal !== "" && tVal !== "") {
+          m.sector = { from: ((Number(fVal) % 360) + 360) % 360, to: ((Number(tVal) % 360) + 360) % 360 };
+          hintText.textContent = "🛡 Сектор запрета установлен на фактическую позицию МОГ-" + pendingSectorMogId + ".";
+        } else {
+          m.sector = null;
+          hintText.textContent = "🛡 Сектор запрета для МОГ-" + pendingSectorMogId + " снят.";
         }
+        pendingSectorMogId = null;
+        document.getElementById("sectorModal").style.display = "none";
+        broadcastState();
+        renderAll();
+        return;
       }
-      if (typeof oldSave === "function") oldSave();
-    };
-  }
-
-  // После каждой отрисовки МОГ вешаем клик на синий маркер (ФАКТ) и отрисовываем сектор вокруг blue, если нет green
-  const origRenderMogs = window.renderMogs;
-  if (typeof origRenderMogs === "function") {
-    window.renderMogs = function() {
-      origRenderMogs();
-      if (typeof mogsLayer === "undefined" || typeof currentRole === "undefined") return;
-      for (let i = 1; i <= 12; i++) {
-        const m = Reflect.get(mogsState, i);
-        if (!m || !m.blue) continue;
-        // Если плановой позиции нет, но задан сектор запрета — рисуем сектор от фактической точки стояния (blue)
-        if (!m.green && m.sector && typeof drawSectorZones === "function") {
-          drawSectorZones(m.blue.lat, m.blue.lng, m.sector, i);
-        }
-        // Для командира добавляем кликабельную зону по фактической позиции МОГ для быстрого задания сектора
-        if (currentRole === "cmd" && typeof L !== "undefined") {
-          const hit = L.circleMarker([m.blue.lat, m.blue.lng], {
-            radius: 16, color: "transparent", fillColor: "transparent", fillOpacity: 0, weight: 0
-          }).addTo(mogsLayer);
-          hit.on("click", (ev) => {
-            L.DomEvent.stopPropagation(ev);
-            if (typeof clickMode !== "undefined" && clickMode === "assign" && typeof selectedTargetForAssign !== "undefined" && selectedTargetForAssign) {
-              const tg = targets.find((t) => t.id === selectedTargetForAssign);
-              if (tg) {
-                if (typeof saveHistory === "function") saveHistory();
-                tg.assignedMogId = i;
-                selectedTargetForAssign = null;
-                if (typeof updateClearTargetsBtn === "function") updateClearTargetsBtn();
-                if (typeof hintText !== "undefined") hintText.textContent = "🎯 Цель Ц-" + tg.id + " назначена МОГ-" + i + ".";
-                if (typeof broadcastState === "function") broadcastState();
-                if (typeof renderAll === "function") renderAll();
-              }
-              return;
-            }
-            openFactSectorDialog(i);
-          });
-        }
-      }
-    };
-  }
+    }
+    if (typeof oldSave === "function") oldSave();
+  };
 })();

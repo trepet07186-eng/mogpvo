@@ -1424,3 +1424,91 @@ window.__openFactSectorModal = function(mogId) {
     if (typeof oldSave === "function") oldSave();
   };
 })();
+
+// === ГАРАНТИРОВАННЫЙ ПЕРЕХВАТ НАЖАТИЯ НА СИНИЙ МАРКЕР МОГ (В РАДИУСЕ 28 PX) И ОТРИСОВКА СЕКТОРА ФАКТ ===
+(function initDirectFactSectorTap() {
+  const mapEl = document.getElementById("map");
+  if (!mapEl || mapEl.dataset.factTapHooked) return;
+  mapEl.dataset.factTapHooked = "1";
+
+  // 1. Перехватываем нажатие на карту в фазе capture (раньше Leaflet!)
+  mapEl.addEventListener("click", (ev) => {
+    if (typeof currentRole === "undefined" || currentRole !== "cmd") return;
+    if (typeof map === "undefined" || typeof mogsState === "undefined") return;
+    // Не мешаем режиму ЦУ (2 клика), если уже выбрана цель для назначения
+    if (typeof clickMode !== "undefined" && clickMode === "assign" && typeof selectedTargetForAssign !== "undefined" && selectedTargetForAssign) return;
+
+    const rect = mapEl.getBoundingClientRect();
+    const clickPt = L.point(ev.clientX - rect.left, ev.clientY - rect.top);
+
+    let nearestId = null, bestPx = 28; // Радиус захвата пальцем 28 пикселей
+    for (let i = 1; i <= 12; i++) {
+      const m = Reflect.get(mogsState, i);
+      if (!m || !m.blue) continue;
+      const mPt = map.latLngToContainerPoint([m.blue.lat, m.blue.lng]);
+      const distPx = clickPt.distanceTo(mPt);
+      if (distPx <= bestPx) {
+        bestPx = distPx;
+        nearestId = i;
+      }
+    }
+
+    if (nearestId !== null) {
+      ev.stopPropagation();
+      ev.preventDefault();
+      if (typeof window.__openFactSectorModal === "function") {
+        window.__openFactSectorModal(nearestId);
+      }
+    }
+  }, true);
+
+  // 2. Автосброс сектора фактической позиции при смещении > 100 м и отрисовка на карте
+  setInterval(() => {
+    if (typeof mogsState === "undefined" || typeof mogsLayer === "undefined") return;
+    let needRedraw = false;
+    for (let i = 1; i <= 12; i++) {
+      const m = Reflect.get(mogsState, i);
+      if (!m || !m.blue) continue;
+      if (m.factSector && m.factSector.anchorLat !== undefined) {
+        const movedM = haversineM(m.blue.lat, m.blue.lng, m.factSector.anchorLat, m.factSector.anchorLng);
+        if (movedM > 100) {
+          m.factSector = null;
+          m.factSectorClearedTs = Date.now();
+          needRedraw = true;
+          if (currentRole === "mog_" + i && typeof hintText !== "undefined") {
+            hintText.textContent = "🛡 Сектор позиции «на месте» сброшен (смещение > 100 м).";
+            if (typeof broadcastState === "function") broadcastState();
+          }
+        }
+      }
+    }
+    if (needRedraw && typeof renderAll === "function") renderAll();
+  }, 1500);
+
+  // 3. Отрисовываем все активные factSector поверх слоя зон при каждом движении/перерисовке карты
+  if (typeof map !== "undefined" && typeof zonesLayer !== "undefined") {
+    const syncFactSectors = () => {
+      if (typeof drawSectorZones !== "function") return;
+      for (let i = 1; i <= 12; i++) {
+        const m = Reflect.get(mogsState, i);
+        if (m && m.blue && m.factSector) {
+          drawSectorZones(m.blue.lat, m.blue.lng, m.factSector, i);
+        }
+      }
+    };
+    map.on("layeradd", (e) => {
+      if (e.layer && e.layer._leaflet_id && zonesLayer.getLayers().length === 1) {
+        syncFactSectors();
+      }
+    });
+    setInterval(() => {
+      // Гарантируем отрисовку сектора ФАКТ, даже если плановых зелёных точек на карте нет
+      let hasFact = false;
+      for (let i = 1; i <= 12; i++) {
+        const m = Reflect.get(mogsState, i);
+        if (m && m.blue && m.factSector) { hasFact = true; break; }
+      }
+      if (hasFact && zonesLayer.getLayers().length === 0) syncFactSectors();
+    }, 600);
+  }
+})();

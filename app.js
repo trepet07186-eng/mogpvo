@@ -301,7 +301,7 @@ function renderTargetsAndVectors(forceCards) {
           const isOpen = (openedCardKey === cKey);
           html += '<div class="card ' + (isAsg ? 'assigned' : (dist <= det ? 'zone-detect' : '')) + '" onclick="window.__toggleCardMenu(\'' + cKey + '\',event)">' +
             '<div style="display:flex; justify-content:space-between; align-items:center;">' +
-              '<span style="font-weight:800; color:' + (isAsg ? '#f87171' : '#38bdf8') + ';">МОГ-' + m.id + ' → Ц-' + t.id + (isAsg ? ' 🎯 ЦУ' : '') + '</span>' +
+              '<span style="font-weight:800; color:' + (isAsg ? '#f87171' : '#38bdf8') + ';">МОГ-' + m.id + ' → Ц-' + (t.num || t.id) + (isAsg ? ' 🎯 ЦУ' : '') + '</span>' +
               '<span style="font-size:11px; color:#94a3b8; font-weight:800;">' + (isOpen ? '▲' : '▼') + '</span>' +
             '</div>' +
             '<div id="cbig_' + cKey + '" class="card-big">' + bigTxt + '</div>' +
@@ -328,7 +328,7 @@ function renderTargetsAndVectors(forceCards) {
         const isOpen = (openedCardKey === cKey);
         html += '<div class="card" onclick="window.__toggleCardMenu(\'' + cKey + '\',event)">' +
           '<div style="display:flex; justify-content:space-between; align-items:center;">' +
-            '<span style="font-weight:800; color:#ffd23f;">ЦЕЛЬ Ц-' + t.id + '</span>' +
+            '<span style="font-weight:800; color:#ffd23f;">ЦЕЛЬ Ц-' + (t.num || t.id) + '</span>' +
             '<span style="font-size:11px; color:#94a3b8; font-weight:800;">' + (isOpen ? '▲' : '▼') + '</span>' +
           '</div>' +
           '<div id="csub_' + cKey + '" class="card-sub">' + subTxt + '</div>' +

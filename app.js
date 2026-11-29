@@ -268,7 +268,7 @@ function renderTargetsAndVectors(forceCards) {
   targets.forEach((t) => {
     const isSel = (selectedTargetForAssign === t.id), tPos = L.latLng(t.lat, t.lng);
     const tm = L.circleMarker(tPos, { radius: isSel ? 11 : 8, color: isSel ? "#fff" : "#ffd23f", weight: 2.5, fillColor: "#dc2626", fillOpacity: 1 }).addTo(targetsLayer);
-    tm.bindTooltip(t.assignedMogId ? ("Ц-" + t.id + " → М" + t.assignedMogId) : ("Ц-" + t.id), { permanent: true, direction: "bottom", offset: L.point(0, 10), className: "vec-lbl-red" });
+    tm.bindTooltip(t.assignedMogId ? ("Ц-" + (t.num || t.id) + " → М" + t.assignedMogId) : ("Ц-" + (t.num || t.id)), { permanent: true, direction: "bottom", offset: L.point(0, 10), className: "vec-lbl-red" });
     tm.on("click", (ev) => {
       L.DomEvent.stopPropagation(ev);
       selectedTargetForAssign = (selectedTargetForAssign === t.id) ? null : t.id;
@@ -426,7 +426,7 @@ map.on("click", (e) => {
     } else {
       const hdg = calcBearing(tempTargetStart.lat, tempTargetStart.lng, lat, lng);
       const spd = Number(document.getElementById("speedRange").value) || 200;
-      saveHistory(); targets.push({ id: (function(){ const mId = getMyMogId(); const base = mId ? (mId * 10) : 1; for(let k=0;k<9;k++){ const cand = base + ((nextTargetId + k) % 9); if(!targets.some(x=>x.id===cand)){ nextTargetId++; return cand; } } return Math.floor(10 + Math.random()*89); })(), lat: tempTargetStart.lat, lng: tempTargetStart.lng, heading: hdg, speedKmh: spd, assignedMogId: null, createdTs: Date.now(), updatedTs: Date.now(), ownerRole: currentRole, isLocalCreated: true, moving: false });
+      saveHistory(); targets.push({ id: Date.now() + Math.floor(Math.random()*100), num: (function(){ const used = new Set(targets.map(x => x.num || x.id)); for(let n=1; n<=99; n++){ if(!used.has(n)) return n; } return nextTargetId++; })(), lat: tempTargetStart.lat, lng: tempTargetStart.lng, heading: hdg, speedKmh: spd, assignedMogId: null, createdTs: Date.now(), updatedTs: Date.now(), ownerRole: currentRole, isLocalCreated: true, moving: false });
       map.removeLayer(tempTargetMarker); tempTargetMarker = null; tempTargetStart = null;
       setClickMode(currentRole === "cmd" ? "greenMog" : "simMoveMog");
       broadcastState(); renderAll();
@@ -485,7 +485,7 @@ document.getElementById("btnCalcTri").onclick = () => {
   const p1 = Reflect.get(mogsState, id1).blue || Reflect.get(mogsState, id1).green, p2 = Reflect.get(mogsState, id2).blue || Reflect.get(mogsState, id2).green;
   const hit = intersectBearings(p1, az1, p2, az2);
   if (!hit) { alert("Лучи не пересекаются!"); return; }
-  saveHistory(); targets.push({ id: (function(){ const mId = getMyMogId(); const base = mId ? (mId * 10) : 1; for(let k=0;k<9;k++){ const cand = base + ((nextTargetId + k) % 9); if(!targets.some(x=>x.id===cand)){ nextTargetId++; return cand; } } return Math.floor(10 + Math.random()*89); })(), lat: hit.lat, lng: hit.lng, heading: Number(document.getElementById("triCourse").value) || 0, speedKmh: Number(document.getElementById("speedRange").value) || 200, assignedMogId: null, createdTs: Date.now(), updatedTs: Date.now(), ownerRole: currentRole, isLocalCreated: true, moving: false });
+  saveHistory(); targets.push({ id: Date.now() + Math.floor(Math.random()*100), num: (function(){ const used = new Set(targets.map(x => x.num || x.id)); for(let n=1; n<=99; n++){ if(!used.has(n)) return n; } return nextTargetId++; })(), lat: hit.lat, lng: hit.lng, heading: Number(document.getElementById("triCourse").value) || 0, speedKmh: Number(document.getElementById("speedRange").value) || 200, assignedMogId: null, createdTs: Date.now(), updatedTs: Date.now(), ownerRole: currentRole, isLocalCreated: true, moving: false });
   document.getElementById("triModal").style.display = "none"; map.panTo(L.latLng(hit.lat, hit.lng));
   broadcastState(); renderAll();
 };
@@ -698,7 +698,7 @@ function applyIncomingRoom(roomData) {
             }
           });
           const beforeLen = targets.length;
-          targets = targets.filter((t) => t.ownerRole !== senderRole || inc.targets.some((mt) => mt.id === t.id));
+          targets = targets.filter((t) => (Date.now() - (t.createdTs || 0) < 6000) || t.ownerRole !== senderRole || inc.targets.some((mt) => mt.id === t.id));
           if (targets.length !== beforeLen) changed = true;
         }
       });
@@ -842,7 +842,7 @@ setInterval(() => {
           : calcDistance(centerPt.lat, centerPt.lng, t.lat, t.lng);
 
         // Удаляем удаляющуюся цель, вышедшую за радиус 10 000 м (10 км)
-        if (newMinDist > 10000 && newMinDist > prevMinDist) {
+        if (newMinDist > 10000 && newMinDist > prevMinDist && (Date.now() - (t.createdTs || 0) > 5000)) {
           targets.splice(idx, 1);
           if (!deletedTargetIds.includes(t.id)) deletedTargetIds.push(t.id);
           removedFar = true;

@@ -201,36 +201,127 @@ function handleMogClick(mogId) {
   if (!selectedTargetForAssign) { hintText.textContent = "Сначала нажмите на ЦЕЛЬ, затем на МОГ!"; return; }
   const tgt = targets.find((t) => t.id === selectedTargetForAssign);
   if (tgt) {
-    tgt.assignedMogId = (tgt.assignedMogId === mogId) ? null : mogId;
+    tgt.assignedMogId = (tgt.assignedMogId === mogId) ? null : mogId; tgt.updatedTs = Date.now();
     hintText.textContent = tgt.assignedMogId ? "✅ ЦУ: Ц-" + tgt.id + " -> МОГ-" + mogId : "ЦУ снято";
   }
   selectedTargetForAssign = null; setClickMode("greenMog"); broadcastState(); renderAll();
 }
 
-function renderTargetsAndVectors() {
+let openedCardKey = null;
+let steeringTargetId = null;
+
+window.__cardAction = function(act, tId, ev) {
+  if (ev) ev.stopPropagation();
+  const idx = targets.findIndex((x) => x.id === tId);
+  if (idx < 0) return;
+  const tg = targets[idx];
+  if (act === "del") {
+    saveHistory();
+    targets.splice(idx, 1);
+    if (!deletedTargetIds.includes(tId)) deletedTargetIds.push(tId);
+    openedCardKey = null;
+    hintText.textContent = "🗑 Цель Ц-" + tId + " удалена.";
+    broadcastState(); renderAll();
+  } else if (act === "unassign") {
+    saveHistory();
+    tg.assignedMogId = null;
+    tg.updatedTs = Date.now();
+    openedCardKey = null;
+    hintText.textContent = "🚫 ЦУ с цели Ц-" + tId + " снято.";
+    broadcastState(); renderAll();
+  } else if (act === "steer") {
+    steeringTargetId = tId;
+    openedCardKey = null;
+    const tgtPanel = document.querySelector(".bottom-sheet");
+    const btnTgt = document.getElementById("btnToggleTargetsMenu");
+    if (tgtPanel) tgtPanel.classList.remove("visible");
+    if (btnTgt) btnTgt.classList.remove("open");
+    hintText.textContent = "🧭 Кликните по карте, чтобы задать новый курс цели Ц-" + tId + ".";
+  }
+};
+
+window.__toggleCardMenu = function(key) {
+  openedCardKey = (openedCardKey === key) ? null : key;
+  renderTargetsAndVectors(true);
+};
+
+let lastCardsRenderTs = 0;
+function renderTargetsAndVectors(forceCards) {
   targetsLayer.clearLayers(); vectorsLayer.clearLayers();
   const listEl = document.getElementById("infoList"), myId = getMyMogId();
   let html = "";
+  const activeMogsList = Object.values(mogsState).filter((m) => m.blue || m.green);
+
   targets.forEach((t) => {
     const isSel = (selectedTargetForAssign === t.id), tPos = L.latLng(t.lat, t.lng);
     const tm = L.circleMarker(tPos, { radius: isSel ? 11 : 8, color: isSel ? "#fff" : "#ffd23f", weight: 2.5, fillColor: "#dc2626", fillOpacity: 1 }).addTo(targetsLayer);
-    tm.bindTooltip(t.assignedMogId ? ("Ц-" + t.id + " -> М" + t.assignedMogId) : ("ЦЕЛЬ-" + t.id), { permanent: true, direction: "bottom", offset: L.point(0, 10), className: "vec-lbl-red" });
-    tm.on("click", (ev) => { L.DomEvent.stopPropagation(ev); selectedTargetForAssign = (selectedTargetForAssign === t.id) ? null : t.id; updateClearTargetsBtn(); hintText.textContent = selectedTargetForAssign ? ("Выбрана ЦЕЛЬ-" + t.id + ". Нажмите «Удалить» или кликните снова.") : "Выделение снято."; renderTargetsAndVectors(); });
+    tm.bindTooltip(t.assignedMogId ? ("Ц-" + t.id + " → М" + t.assignedMogId) : ("Ц-" + t.id), { permanent: true, direction: "bottom", offset: L.point(0, 10), className: "vec-lbl-red" });
+    tm.on("click", (ev) => {
+      L.DomEvent.stopPropagation(ev);
+      selectedTargetForAssign = (selectedTargetForAssign === t.id) ? null : t.id;
+      if (currentRole === "cmd" && selectedTargetForAssign) {
+        setClickMode("assign");
+        hintText.textContent = "🎯 Выбрана Ц-" + t.id + ". Нажмите на маркер нужной МОГ для выдачи ЦУ.";
+      } else {
+        hintText.textContent = selectedTargetForAssign ? ("Выбрана Ц-" + t.id) : "Выделение снято.";
+      }
+      updateClearTargetsBtn();
+      renderTargetsAndVectors(true);
+    });
     const tip = destPoint(t.lat, t.lng, t.heading, 650);
     L.polyline(Array.of(tPos, L.latLng(tip.lat, tip.lng)), { color: "#ffd23f", weight: 3 }).addTo(targetsLayer);
-    Object.values(mogsState).forEach((m) => {
+
+    // Отрисовываем только чистые линии пеленгов без загромождающих табличек на карте
+    activeMogsList.forEach((m) => {
       const pos = m.blue || m.green;
       if (!pos || (myId && myId !== m.id)) return;
       const az = Math.round(calcBearing(pos.lat, pos.lng, t.lat, t.lng));
       const dist = Math.round(calcDistance(pos.lat, pos.lng, t.lat, t.lng));
       const isAsg = (t.assignedMogId === m.id);
-      L.polyline(Array.of(L.latLng(pos.lat, pos.lng), tPos), { color: isAsg ? "#ef4444" : "#38bdf8", weight: isAsg ? 3.5 : 2, dashArray: "7,7", opacity: 0.95 }).addTo(vectorsLayer);
-      L.marker(L.latLng((pos.lat + t.lat) / 2, (pos.lng + t.lng) / 2), { interactive: false, icon: L.divIcon({ className: "", html: '<span class="' + (isAsg ? 'vec-lbl-red' : 'vec-lbl') + '">М' + m.id + '→Ц' + t.id + ': ' + String(az).padStart(3, "0") + '° (' + dist + 'м)</span>' }) }).addTo(vectorsLayer);
+      L.polyline(Array.of(L.latLng(pos.lat, pos.lng), tPos), { color: isAsg ? "#ef4444" : "#38bdf8", weight: isAsg ? 3.5 : 2, dashArray: "7,7", opacity: 0.9 }).addTo(vectorsLayer);
+
       const det = isDay ? 4000 : 1000;
-      html += '<div class="card ' + (isAsg ? 'assigned' : (dist <= det ? 'zone-detect' : '')) + '"><div style="font-weight:800; color:' + (isAsg ? '#f87171' : '#38bdf8') + ';">МОГ-' + m.id + ' → Ц-' + t.id + (isAsg ? ' 🎯 ВАША ЦЕЛЬ' : '') + '</div><div class="card-big">Аз: ' + String(az).padStart(3, "0") + '°</div><div class="card-sub">Дальность: ' + dist + ' м</div></div>';
+      const cKey = m.id + "_" + t.id;
+      const isOpen = (openedCardKey === cKey);
+      html += '<div class="card ' + (isAsg ? 'assigned' : (dist <= det ? 'zone-detect' : '')) + '" onclick="window.__toggleCardMenu(\'' + cKey + '\')">' +
+        '<div style="display:flex; justify-content:space-between; align-items:center;">' +
+          '<span style="font-weight:800; color:' + (isAsg ? '#f87171' : '#38bdf8') + ';">МОГ-' + m.id + ' → Ц-' + t.id + (isAsg ? ' 🎯 ЦУ' : '') + '</span>' +
+          '<span style="font-size:10px; color:#94a3b8;">' + (isOpen ? '▲' : '▼') + '</span>' +
+        '</div>' +
+        '<div class="card-big">Аз: ' + String(az).padStart(3, "0") + '° • ' + dist + ' м</div>' +
+        '<div class="card-sub">Курс: ' + Math.round(t.heading) + '° • ' + (t.speedKmh || 200) + ' км/ч</div>' +
+        (isOpen ? (
+          '<div class="card-menu">' +
+            '<button class="btn red" type="button" onclick="window.__cardAction(\'del\',' + t.id + ',event)">🗑 Удалить</button>' +
+            (t.assignedMogId ? '<button class="btn amber" type="button" onclick="window.__cardAction(\'unassign\',' + t.id + ',event)">🚫 Снять ЦУ</button>' : '') +
+            '<button class="btn green" type="button" onclick="window.__cardAction(\'steer\',' + t.id + ',event)">🧭 Курс (клик)</button>' +
+          '</div>'
+        ) : '') +
+      '</div>';
     });
+
+    // Если МОГ ещё не выставлены, всё равно показываем карточку цели для управления ею
+    if (activeMogsList.length === 0) {
+      const cKey = "0_" + t.id;
+      const isOpen = (openedCardKey === cKey);
+      html += '<div class="card" onclick="window.__toggleCardMenu(\'' + cKey + '\')">' +
+        '<div style="font-weight:800; color:#ffd23f;">ЦЕЛЬ Ц-' + t.id + '</div>' +
+        '<div class="card-sub">Курс: ' + Math.round(t.heading) + '° • ' + (t.speedKmh || 200) + ' км/ч</div>' +
+        (isOpen ? (
+          '<div class="card-menu">' +
+            '<button class="btn red" type="button" onclick="window.__cardAction(\'del\',' + t.id + ',event)">🗑 Удалить</button>' +
+            '<button class="btn green" type="button" onclick="window.__cardAction(\'steer\',' + t.id + ',event)">🧭 Курс (клик)</button>' +
+          '</div>'
+        ) : '') +
+      '</div>';
+    }
   });
-  listEl.innerHTML = html || '<div style="font-size:12px; color:#64748b; grid-column:1/-1;">Нет активных целей или позиций МОГ.</div>';
+
+  const now = Date.now();
+  if (forceCards || (now - lastCardsRenderTs > 900 && !openedCardKey)) {
+    lastCardsRenderTs = now;
+    listEl.innerHTML = html || '<div style="font-size:12px; color:#64748b; grid-column:1/-1;">Нет активных целей.</div>';
+  }
 }
 
 function renderAll() { renderUnitsAndSectors(); renderTargetsAndVectors(); }
@@ -269,7 +360,19 @@ document.getElementById("btnGpsNow").onclick = () => {
   });
 };
 
-map.on("click", (e) => { if (selectedTargetForAssign !== null) { selectedTargetForAssign = null; updateClearTargetsBtn(); renderTargetsAndVectors(); }
+map.on("click", (e) => {
+  if (steeringTargetId !== null) {
+    const stObj = targets.find((x) => x.id === steeringTargetId);
+    steeringTargetId = null;
+    if (stObj) {
+      saveHistory();
+      stObj.heading = calcBearing(stObj.lat, stObj.lng, e.latlng.lat, e.latlng.lng);
+      stObj.updatedTs = Date.now();
+      hintText.textContent = "🧭 Новый курс цели Ц-" + stObj.id + ": " + Math.round(stObj.heading) + "°";
+      broadcastState(); renderAll();
+    }
+    return;
+  }
   const lat = e.latlng.lat, lng = e.latlng.lng;
   if (currentRole === "cmd" && clickMode === "greenMog") {
     let freeId = 1;
@@ -293,7 +396,7 @@ map.on("click", (e) => { if (selectedTargetForAssign !== null) { selectedTargetF
     } else {
       const hdg = calcBearing(tempTargetStart.lat, tempTargetStart.lng, lat, lng);
       const spd = Number(document.getElementById("speedRange").value) || 200;
-      saveHistory(); targets.push({ id: Number(String(Date.now()).slice(-6) + String(getMyMogId() || 0).padStart(2, "0")), lat: tempTargetStart.lat, lng: tempTargetStart.lng, heading: hdg, speedKmh: spd, assignedMogId: null, createdTs: Date.now(), updatedTs: Date.now(), ownerRole: currentRole, isLocalCreated: true, moving: false });
+      saveHistory(); targets.push({ id: (function(){ const mId = getMyMogId(); const base = mId ? (mId * 10) : 1; for(let k=0;k<9;k++){ const cand = base + ((nextTargetId + k) % 9); if(!targets.some(x=>x.id===cand)){ nextTargetId++; return cand; } } return Math.floor(10 + Math.random()*89); })(), lat: tempTargetStart.lat, lng: tempTargetStart.lng, heading: hdg, speedKmh: spd, assignedMogId: null, createdTs: Date.now(), updatedTs: Date.now(), ownerRole: currentRole, isLocalCreated: true, moving: false });
       map.removeLayer(tempTargetMarker); tempTargetMarker = null; tempTargetStart = null;
       setClickMode(currentRole === "cmd" ? "greenMog" : "simMoveMog");
       broadcastState(); renderAll();
@@ -352,7 +455,7 @@ document.getElementById("btnCalcTri").onclick = () => {
   const p1 = Reflect.get(mogsState, id1).blue || Reflect.get(mogsState, id1).green, p2 = Reflect.get(mogsState, id2).blue || Reflect.get(mogsState, id2).green;
   const hit = intersectBearings(p1, az1, p2, az2);
   if (!hit) { alert("Лучи не пересекаются!"); return; }
-  saveHistory(); targets.push({ id: Number(String(Date.now()).slice(-6) + String(getMyMogId() || 0).padStart(2, "0")), lat: hit.lat, lng: hit.lng, heading: Number(document.getElementById("triCourse").value) || 0, speedKmh: Number(document.getElementById("speedRange").value) || 200, assignedMogId: null, createdTs: Date.now(), updatedTs: Date.now(), ownerRole: currentRole, isLocalCreated: true, moving: false });
+  saveHistory(); targets.push({ id: (function(){ const mId = getMyMogId(); const base = mId ? (mId * 10) : 1; for(let k=0;k<9;k++){ const cand = base + ((nextTargetId + k) % 9); if(!targets.some(x=>x.id===cand)){ nextTargetId++; return cand; } } return Math.floor(10 + Math.random()*89); })(), lat: hit.lat, lng: hit.lng, heading: Number(document.getElementById("triCourse").value) || 0, speedKmh: Number(document.getElementById("speedRange").value) || 200, assignedMogId: null, createdTs: Date.now(), updatedTs: Date.now(), ownerRole: currentRole, isLocalCreated: true, moving: false });
   document.getElementById("triModal").style.display = "none"; map.panTo(L.latLng(hit.lat, hit.lng));
   broadcastState(); renderAll();
 };
@@ -557,7 +660,7 @@ function applyIncomingRoom(roomData) {
             } else {
               const drift = calcDistance(ex.lat, ex.lng, mt.lat, mt.lng);
               const stateChanged = (ex.moving !== !!mt.moving) || (ex.heading !== mt.heading) || (ex.speedKmh !== mt.speedKmh);
-              if (stateChanged || (!mt.moving && drift > 3) || (mt.moving && drift > 600)) {
+              if (stateChanged || (!mt.moving && drift > 3)) {
                 ex.lat = mt.lat; ex.lng = mt.lng; ex.heading = mt.heading; ex.speedKmh = mt.speedKmh;
                 ex.moving = !!mt.moving; ex.updatedTs = mt.updatedTs || Date.now();
                 changed = true;
@@ -683,22 +786,43 @@ document.getElementById("btnPastePacket").onclick = () => { const raw = prompt("
 setInterval(() => {
   if (targets.length === 0) return;
   const mySpd = Number(document.getElementById("speedRange")?.value) || 200;
-  let moved = false;
-  targets.forEach((t) => {
+  const activePts = Object.values(mogsState).map(m => m.blue || m.green).filter(Boolean);
+  const centerPt = activePts.length ? null : { lat: map.getCenter().lat, lng: map.getCenter().lng };
+  let moved = false, removedFar = false;
+
+  for (let idx = targets.length - 1; idx >= 0; idx--) {
+    const t = targets[idx];
     const isMine = (t.ownerRole || "cmd") === currentRole;
     if (isMine) { t.moving = !!targetsMoving; if (t.moving) t.speedKmh = mySpd; }
     if (t.moving) {
       const spd = Number(t.speedKmh) || mySpd;
       const hdg = Number(t.heading) || 0;
+      const prevMinDist = activePts.length
+        ? Math.min(...activePts.map(p => calcDistance(p.lat, p.lng, t.lat, t.lng)))
+        : calcDistance(centerPt.lat, centerPt.lng, t.lat, t.lng);
+
       const nxt = destPoint(t.lat, t.lng, hdg, (spd * 1000 / 3600) * 0.25);
       if (!isNaN(nxt.lat) && !isNaN(nxt.lng)) {
         t.lat = nxt.lat; t.lng = nxt.lng;
         if (isMine) t.updatedTs = Date.now();
         moved = true;
+
+        const newMinDist = activePts.length
+          ? Math.min(...activePts.map(p => calcDistance(p.lat, p.lng, t.lat, t.lng)))
+          : calcDistance(centerPt.lat, centerPt.lng, t.lat, t.lng);
+
+        // Удаляем удаляющуюся цель, вышедшую за радиус 10 000 м (10 км)
+        if (newMinDist > 10000 && newMinDist > prevMinDist) {
+          targets.splice(idx, 1);
+          if (!deletedTargetIds.includes(t.id)) deletedTargetIds.push(t.id);
+          removedFar = true;
+          hintText.textContent = "📡 Цель Ц-" + t.id + " вышла за радиус 10 км и снята.";
+        }
       }
     }
-  });
-  if (moved) renderTargetsAndVectors();
+  }
+  if (removedFar) { broadcastState(); renderAll(); }
+  else if (moved) { renderTargetsAndVectors(false); }
 }, 250);
 hintText.textContent = "Система готова. Нажмите на карту для постановки плановой позиции МОГ.";
 renderAll();

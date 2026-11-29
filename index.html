@@ -58,9 +58,12 @@
     .m-row select, .m-row input { flex:1; width:100%; }
     .controls-row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding-bottom:7px; border-bottom:1px solid #26303d; margin-bottom:7px; }
     .cards-grid { overflow-y:auto; display:grid; grid-template-columns:repeat(auto-fill, minmax(145px, 1fr)); gap:6px; }
-    .card { background:#161d26; border-left:4px solid #38bdf8; border-radius:6px; padding:6px 8px; font-size:12px; }
+    .card { background:#161d26; border-left:4px solid #38bdf8; border-radius:8px; padding:8px 10px; font-size:12px; cursor:pointer; transition:background 0.15s; }
+    .card:active { background:#1e293b; }
     .card.assigned { border-left-color:#ef4444; background:#2d1215; border:1px solid #ef4444; }
     .card.zone-detect { border-left-color:#22c55e; background:#10261b; }
+    .card-menu { display:flex; flex-wrap:wrap; gap:5px; margin-top:7px; padding-top:6px; border-top:1px solid #334155; }
+    .card-menu .btn { padding:5px 8px; font-size:11px; flex:1; text-align:center; white-space:nowrap; }
     .card-big { font-size:15px; font-weight:800; color:#ffd23f; }
     .card-sub { font-size:11px; color:#94a3b8; }
     .mog-lbl-blue { background:rgba(3,105,161,0.92); border:1px solid #38bdf8; color:#fff; font-weight:700; font-size:11px; padding:1px 5px; border-radius:4px; }
@@ -164,7 +167,7 @@
   </div>
   <script>if("serviceWorker" in navigator){navigator.serviceWorker.register("./sw.js");}</script>
   <script src="leaflet.js"></script>
-  <script src="app.js?v=25"></script>
+  <script src="app.js?v=26"></script>
 </body>
 </html>
 

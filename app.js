@@ -209,9 +209,11 @@ function handleMogClick(mogId) {
 
 let openedCardKey = null;
 let steeringTargetId = null;
+let lastCardsStructSig = "";
+let lastCardsNumbersTs = 0;
 
 window.__cardAction = function(act, tId, ev) {
-  if (ev) ev.stopPropagation();
+  if (ev) { ev.stopPropagation(); ev.preventDefault(); }
   const idx = targets.findIndex((x) => x.id === tId);
   if (idx < 0) return;
   const tg = targets[idx];
@@ -237,20 +239,31 @@ window.__cardAction = function(act, tId, ev) {
     if (tgtPanel) tgtPanel.classList.remove("visible");
     if (btnTgt) btnTgt.classList.remove("open");
     hintText.textContent = "🧭 Кликните по карте, чтобы задать новый курс цели Ц-" + tId + ".";
+    renderTargetsAndVectors(true);
   }
 };
 
-window.__toggleCardMenu = function(key) {
+window.__toggleCardMenu = function(key, ev) {
+  if (ev) ev.stopPropagation();
   openedCardKey = (openedCardKey === key) ? null : key;
   renderTargetsAndVectors(true);
 };
 
-let lastCardsRenderTs = 0;
 function renderTargetsAndVectors(forceCards) {
   targetsLayer.clearLayers(); vectorsLayer.clearLayers();
   const listEl = document.getElementById("infoList"), myId = getMyMogId();
+  const activeMogsList = Object.values(mogsState).filter((m) => (m.blue || m.green) && (!myId || myId === m.id));
+
+  // Сигнатура состава карточек (перестраиваем DOM мгновенно при любом появлении/удалении цели, МОГ или клике по карточке)
+  const structSig = currentRole + "|" + isDay + "|" + (openedCardKey || "") + "|" +
+    activeMogsList.map(m => m.id).join(",") + "|" +
+    targets.map(t => t.id + ":" + (t.assignedMogId || 0)).join(",");
+
+  const needRebuild = !!forceCards || (structSig !== lastCardsStructSig);
+  const now = Date.now();
+  const needNumbers = needRebuild || (now - lastCardsNumbersTs >= 800);
+
   let html = "";
-  const activeMogsList = Object.values(mogsState).filter((m) => m.blue || m.green);
 
   targets.forEach((t) => {
     const isSel = (selectedTargetForAssign === t.id), tPos = L.latLng(t.lat, t.lng);
@@ -271,59 +284,76 @@ function renderTargetsAndVectors(forceCards) {
     const tip = destPoint(t.lat, t.lng, t.heading, 650);
     L.polyline(Array.of(tPos, L.latLng(tip.lat, tip.lng)), { color: "#ffd23f", weight: 3 }).addTo(targetsLayer);
 
-    // Отрисовываем только чистые линии пеленгов без загромождающих табличек на карте
-    activeMogsList.forEach((m) => {
-      const pos = m.blue || m.green;
-      if (!pos || (myId && myId !== m.id)) return;
-      const az = Math.round(calcBearing(pos.lat, pos.lng, t.lat, t.lng));
-      const dist = Math.round(calcDistance(pos.lat, pos.lng, t.lat, t.lng));
-      const isAsg = (t.assignedMogId === m.id);
-      L.polyline(Array.of(L.latLng(pos.lat, pos.lng), tPos), { color: isAsg ? "#ef4444" : "#38bdf8", weight: isAsg ? 3.5 : 2, dashArray: "7,7", opacity: 0.9 }).addTo(vectorsLayer);
+    if (activeMogsList.length > 0) {
+      activeMogsList.forEach((m) => {
+        const pos = m.blue || m.green;
+        const az = Math.round(calcBearing(pos.lat, pos.lng, t.lat, t.lng));
+        const dist = Math.round(calcDistance(pos.lat, pos.lng, t.lat, t.lng));
+        const isAsg = (t.assignedMogId === m.id);
+        L.polyline(Array.of(L.latLng(pos.lat, pos.lng), tPos), { color: isAsg ? "#ef4444" : "#38bdf8", weight: isAsg ? 3.5 : 2, dashArray: "7,7", opacity: 0.9 }).addTo(vectorsLayer);
 
-      const det = isDay ? 4000 : 1000;
-      const cKey = m.id + "_" + t.id;
-      const isOpen = (openedCardKey === cKey);
-      html += '<div class="card ' + (isAsg ? 'assigned' : (dist <= det ? 'zone-detect' : '')) + '" onclick="window.__toggleCardMenu(\'' + cKey + '\')">' +
-        '<div style="display:flex; justify-content:space-between; align-items:center;">' +
-          '<span style="font-weight:800; color:' + (isAsg ? '#f87171' : '#38bdf8') + ';">МОГ-' + m.id + ' → Ц-' + t.id + (isAsg ? ' 🎯 ЦУ' : '') + '</span>' +
-          '<span style="font-size:10px; color:#94a3b8;">' + (isOpen ? '▲' : '▼') + '</span>' +
-        '</div>' +
-        '<div class="card-big">Аз: ' + String(az).padStart(3, "0") + '° • ' + dist + ' м</div>' +
-        '<div class="card-sub">Курс: ' + Math.round(t.heading) + '° • ' + (t.speedKmh || 200) + ' км/ч</div>' +
-        (isOpen ? (
-          '<div class="card-menu">' +
-            '<button class="btn red" type="button" onclick="window.__cardAction(\'del\',' + t.id + ',event)">🗑 Удалить</button>' +
-            (t.assignedMogId ? '<button class="btn amber" type="button" onclick="window.__cardAction(\'unassign\',' + t.id + ',event)">🚫 Снять ЦУ</button>' : '') +
-            '<button class="btn green" type="button" onclick="window.__cardAction(\'steer\',' + t.id + ',event)">🧭 Курс (клик)</button>' +
-          '</div>'
-        ) : '') +
-      '</div>';
-    });
+        const cKey = m.id + "_" + t.id;
+        const bigTxt = "Аз: " + String(az).padStart(3, "0") + "° • " + dist + " м";
+        const subTxt = "Курс: " + Math.round(t.heading) + "° • " + (t.speedKmh || 200) + " км/ч";
 
-    // Если МОГ ещё не выставлены, всё равно показываем карточку цели для управления ею
-    if (activeMogsList.length === 0) {
+        if (needRebuild) {
+          const det = isDay ? 4000 : 1000;
+          const isOpen = (openedCardKey === cKey);
+          html += '<div class="card ' + (isAsg ? 'assigned' : (dist <= det ? 'zone-detect' : '')) + '" onclick="window.__toggleCardMenu(\'' + cKey + '\',event)">' +
+            '<div style="display:flex; justify-content:space-between; align-items:center;">' +
+              '<span style="font-weight:800; color:' + (isAsg ? '#f87171' : '#38bdf8') + ';">МОГ-' + m.id + ' → Ц-' + t.id + (isAsg ? ' 🎯 ЦУ' : '') + '</span>' +
+              '<span style="font-size:11px; color:#94a3b8; font-weight:800;">' + (isOpen ? '▲' : '▼') + '</span>' +
+            '</div>' +
+            '<div id="cbig_' + cKey + '" class="card-big">' + bigTxt + '</div>' +
+            '<div id="csub_' + cKey + '" class="card-sub">' + subTxt + '</div>' +
+            (isOpen ? (
+              '<div class="card-menu" onclick="event.stopPropagation()">' +
+                '<button class="btn red" type="button" onclick="window.__cardAction(\'del\',' + t.id + ',event)">🗑 Удалить</button>' +
+                (t.assignedMogId ? '<button class="btn amber" type="button" onclick="window.__cardAction(\'unassign\',' + t.id + ',event)">🚫 Снять ЦУ</button>' : '') +
+                '<button class="btn green" type="button" onclick="window.__cardAction(\'steer\',' + t.id + ',event)">🧭 Курс (клик)</button>' +
+              '</div>'
+            ) : '') +
+          '</div>';
+        } else if (needNumbers) {
+          const bEl = document.getElementById("cbig_" + cKey);
+          const sEl = document.getElementById("csub_" + cKey);
+          if (bEl) bEl.textContent = bigTxt;
+          if (sEl) sEl.textContent = subTxt;
+        }
+      });
+    } else {
       const cKey = "0_" + t.id;
-      const isOpen = (openedCardKey === cKey);
-      html += '<div class="card" onclick="window.__toggleCardMenu(\'' + cKey + '\')">' +
-        '<div style="font-weight:800; color:#ffd23f;">ЦЕЛЬ Ц-' + t.id + '</div>' +
-        '<div class="card-sub">Курс: ' + Math.round(t.heading) + '° • ' + (t.speedKmh || 200) + ' км/ч</div>' +
-        (isOpen ? (
-          '<div class="card-menu">' +
-            '<button class="btn red" type="button" onclick="window.__cardAction(\'del\',' + t.id + ',event)">🗑 Удалить</button>' +
-            '<button class="btn green" type="button" onclick="window.__cardAction(\'steer\',' + t.id + ',event)">🧭 Курс (клик)</button>' +
-          '</div>'
-        ) : '') +
-      '</div>';
+      const subTxt = "Курс: " + Math.round(t.heading) + "° • " + (t.speedKmh || 200) + " км/ч";
+      if (needRebuild) {
+        const isOpen = (openedCardKey === cKey);
+        html += '<div class="card" onclick="window.__toggleCardMenu(\'' + cKey + '\',event)">' +
+          '<div style="display:flex; justify-content:space-between; align-items:center;">' +
+            '<span style="font-weight:800; color:#ffd23f;">ЦЕЛЬ Ц-' + t.id + '</span>' +
+            '<span style="font-size:11px; color:#94a3b8; font-weight:800;">' + (isOpen ? '▲' : '▼') + '</span>' +
+          '</div>' +
+          '<div id="csub_' + cKey + '" class="card-sub">' + subTxt + '</div>' +
+          (isOpen ? (
+            '<div class="card-menu" onclick="event.stopPropagation()">' +
+              '<button class="btn red" type="button" onclick="window.__cardAction(\'del\',' + t.id + ',event)">🗑 Удалить</button>' +
+              '<button class="btn green" type="button" onclick="window.__cardAction(\'steer\',' + t.id + ',event)">🧭 Курс (клик)</button>' +
+            '</div>'
+          ) : '') +
+        '</div>';
+      } else if (needNumbers) {
+        const sEl = document.getElementById("csub_" + cKey);
+        if (sEl) sEl.textContent = subTxt;
+      }
     }
   });
 
-  const now = Date.now();
-  if (forceCards || (now - lastCardsRenderTs > 900 && !openedCardKey)) {
-    lastCardsRenderTs = now;
+  if (needRebuild) {
+    lastCardsStructSig = structSig;
+    lastCardsNumbersTs = now;
     listEl.innerHTML = html || '<div style="font-size:12px; color:#64748b; grid-column:1/-1;">Нет активных целей.</div>';
+  } else if (needNumbers) {
+    lastCardsNumbersTs = now;
   }
 }
-
 function renderAll() { renderUnitsAndSectors(); renderTargetsAndVectors(); }
 
 document.getElementById("roleSelect").onchange = (e) => {

@@ -137,6 +137,49 @@ async function updateRoadRoute(mog) {
   routeBanner.textContent = "🚙 МАРШ МОГ-" + mog.id + ": направление • " + Math.round(distDirect) + " м";
 }
 
+
+// === ПРОВЕРКА ПОПАДАНИЯ В ЗОНУ ОГНЯ (1000 М ВНЕ СЕКТОРА ЗАПРЕТА) И ПРОГНОЗ КУРСА ===
+function isAngleInBanSector(az, banFrom, banTo) {
+  const a = ((Number(az) % 360) + 360) % 360;
+  const f = ((Number(banFrom) % 360) + 360) % 360;
+  const t = ((Number(banTo) % 360) + 360) % 360;
+  if (f === t) return false;
+  return (f < t) ? (a >= f && a <= t) : (a >= f || a <= t);
+}
+
+function isTargetInMogFireZone(mog, t) {
+  const pos = mog.green || mog.blue;
+  if (!pos) return false;
+  const dist = calcDistance(pos.lat, pos.lng, t.lat, t.lng);
+  if (dist > 1000) return false;
+  const effSector = (mog.green && mog.sector) ? mog.sector : (mog.factSector || mog.sector);
+  if (effSector && effSector.from !== null && effSector.to !== null) {
+    const az = calcBearing(pos.lat, pos.lng, t.lat, t.lng);
+    if (isAngleInBanSector(az, effSector.from, effSector.to)) return false;
+  }
+  return true;
+}
+
+function willTargetEnterAnyFireZone(t) {
+  const activeMogs = Object.values(mogsState).filter((m) => m.blue || m.green);
+  if (activeMogs.length === 0) return true; // Если МОГ ещё не выставлены, не красим в серый
+  for (const m of activeMogs) {
+    if (isTargetInMogFireZone(m, t)) return true;
+    const pos = m.green || m.blue;
+    const effSector = (m.green && m.sector) ? m.sector : (m.factSector || m.sector);
+    // Проверяем траекторию полёта цели по курсу на глубину 25 км с шагом 250 м
+    for (let stepM = 250; stepM <= 25000; stepM += 250) {
+      const pt = destPoint(t.lat, t.lng, t.heading, stepM);
+      const d = calcDistance(pos.lat, pos.lng, pt.lat, pt.lng);
+      if (d <= 1000) {
+        if (!effSector || effSector.from === null || effSector.to === null) return true;
+        const az = calcBearing(pos.lat, pos.lng, pt.lat, pt.lng);
+        if (!isAngleInBanSector(az, effSector.from, effSector.to)) return true;
+      }
+    }
+  }
+  return false;
+}
 function renderUnitsAndSectors() {
   unitsLayer.clearLayers();
   const detectR = isDay ? 4000 : 1000, myId = getMyMogId();
@@ -158,12 +201,15 @@ function renderUnitsAndSectors() {
           }
         }
       }
+      const hasTargetInFire = targets.some((tg) => isTargetInMogFireZone(m, tg));
+      const zColor = hasTargetInFire ? "#ef4444" : "#22c55e";
+      const zCls = hasTargetInFire ? "fire-zone-pulse" : "";
       const effSector = (m.green && m.sector) ? m.sector : (m.factSector || m.sector);
       if (effSector && effSector.from !== null && effSector.to !== null) {
         const allowPoly = buildSectorPolygon(activePos.lat, activePos.lng, Number(effSector.to), Number(effSector.from), 1000);
-        L.polygon(allowPoly, { color: "#22c55e", weight: 2.5, fillColor: "#22c55e", fillOpacity: 0.24, interactive: false }).addTo(unitsLayer);
+        L.polygon(allowPoly, { color: zColor, weight: hasTargetInFire ? 3 : 2.5, fillColor: zColor, fillOpacity: hasTargetInFire ? 0.35 : 0.24, className: zCls, interactive: false }).addTo(unitsLayer);
       } else {
-        L.circle(cPos, { radius: 1000, color: "#22c55e", weight: 2, fillColor: "#22c55e", fillOpacity: 0.16, interactive: false }).addTo(unitsLayer);
+        L.circle(cPos, { radius: 1000, color: zColor, weight: hasTargetInFire ? 3 : 2, fillColor: zColor, fillOpacity: hasTargetInFire ? 0.32 : 0.16, className: zCls, interactive: false }).addTo(unitsLayer);
       }
     }
     if (m.blue) {
@@ -267,8 +313,17 @@ function renderTargetsAndVectors(forceCards) {
 
   targets.forEach((t) => {
     const isSel = (selectedTargetForAssign === t.id), tPos = L.latLng(t.lat, t.lng);
-    const tm = L.circleMarker(tPos, { radius: isSel ? 11 : 8, color: isSel ? "#fff" : "#ffd23f", weight: 2.5, fillColor: "#dc2626", fillOpacity: 1 }).addTo(targetsLayer);
-    tm.bindTooltip(t.assignedMogId ? ("Ц-" + (t.num || t.id) + " → М" + t.assignedMogId) : ("Ц-" + (t.num || t.id)), { permanent: true, direction: "bottom", offset: L.point(0, 10), className: "vec-lbl-red" });
+    const entersZone = willTargetEnterAnyFireZone(t);
+    const outOfZone = (!entersZone && !t.assignedMogId);
+    const baseLabel = t.assignedMogId ? ("Ц-" + (t.num || t.id) + " → М" + t.assignedMogId) : ("Ц-" + (t.num || t.id) + (outOfZone ? " (вне зоны)" : ""));
+    const tm = L.circleMarker(tPos, {
+      radius: isSel ? 11 : 8,
+      color: isSel ? "#fff" : (outOfZone ? "#94a3b8" : "#ffd23f"),
+      weight: 2.5,
+      fillColor: outOfZone ? "#475569" : "#dc2626",
+      fillOpacity: outOfZone ? 0.85 : 1
+    }).addTo(targetsLayer);
+    tm.bindTooltip(baseLabel, { permanent: true, direction: "bottom", offset: L.point(0, 10), className: outOfZone ? "vec-lbl" : "vec-lbl-red" });
     tm.on("click", (ev) => {
       L.DomEvent.stopPropagation(ev);
       selectedTargetForAssign = (selectedTargetForAssign === t.id) ? null : t.id;
@@ -290,7 +345,10 @@ function renderTargetsAndVectors(forceCards) {
         const az = Math.round(calcBearing(pos.lat, pos.lng, t.lat, t.lng));
         const dist = Math.round(calcDistance(pos.lat, pos.lng, t.lat, t.lng));
         const isAsg = (t.assignedMogId === m.id);
-        L.polyline(Array.of(L.latLng(pos.lat, pos.lng), tPos), { color: isAsg ? "#ef4444" : "#38bdf8", weight: isAsg ? 3.5 : 2, dashArray: "7,7", opacity: 0.9 }).addTo(vectorsLayer);
+                const detLimit = isDay ? 4000 : 1000;
+        const lineLen = Math.min(dist, detLimit);
+        const endPt = (dist <= detLimit) ? tPos : L.latLng(destPoint(pos.lat, pos.lng, az, lineLen).lat, destPoint(pos.lat, pos.lng, az, lineLen).lng);
+        L.polyline(Array.of(L.latLng(pos.lat, pos.lng), endPt), { color: isAsg ? "#ef4444" : (outOfZone ? "#64748b" : "#38bdf8"), weight: isAsg ? 3.5 : 2, dashArray: "7,7", opacity: outOfZone ? 0.55 : 0.9 }).addTo(vectorsLayer);
 
         const cKey = m.id + "_" + t.id;
         const bigTxt = "Аз: " + String(az).padStart(3, "0") + "° • " + dist + " м";
@@ -852,7 +910,7 @@ setInterval(() => {
     }
   }
   if (removedFar) { broadcastState(); renderAll(); }
-  else if (moved) { renderTargetsAndVectors(false); }
+  else if (moved) { renderUnitsAndSectors(); renderTargetsAndVectors(false); }
 }, 250);
 hintText.textContent = "Система готова. Нажмите на карту для постановки плановой позиции МОГ.";
 renderAll();

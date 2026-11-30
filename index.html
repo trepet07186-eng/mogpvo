@@ -80,6 +80,11 @@
     .ptt-row { background: #161d26; border-left: 3px solid #38bdf8; border-radius: 5px; padding: 5px 8px; display: flex; justify-content: space-between; align-items: center; font-size: 12px; }
     .ptt-row.mine { border-left-color: #4ade80; }
     .ptt-row.playing { border-color: #f59e0b; background: #291d0c; }
+    @keyframes fireZoneBlink {
+      0%, 100% { fill-opacity: 0.36; stroke-opacity: 1; }
+      50% { fill-opacity: 0.08; stroke-opacity: 0.35; }
+    }
+    .fire-zone-pulse { animation: fireZoneBlink 0.9s infinite ease-in-out; }
   </style>
 </head>
 <body>
@@ -167,7 +172,7 @@
   </div>
   <script>if("serviceWorker" in navigator){navigator.serviceWorker.register("./sw.js");}</script>
   <script src="leaflet.js"></script>
-  <script src="app.js?v=31"></script>
+  <script src="app.js?v=32"></script>
 </body>
 </html>
 

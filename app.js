@@ -180,6 +180,32 @@ function willTargetEnterAnyFireZone(t) {
   }
   return false;
 }
+
+function calcMogFireZoneEtaLabel(mog, t) {
+  if (isTargetInMogFireZone(mog, t)) return " (в зоне)";
+  const pos = mog.green || mog.blue;
+  if (!pos) return "";
+  const effSector = (mog.green && mog.sector) ? mog.sector : (mog.factSector || mog.sector);
+  const spdMs = ((Number(t.speedKmh) || 200) * 1000) / 3600;
+  if (spdMs <= 0) return "";
+
+  for (let stepM = 100; stepM <= 25000; stepM += 100) {
+    const pt = destPoint(t.lat, t.lng, t.heading, stepM);
+    const d = calcDistance(pos.lat, pos.lng, pt.lat, pt.lng);
+    if (d <= 1000) {
+      let allowed = true;
+      if (effSector && effSector.from !== null && effSector.to !== null) {
+        const az = calcBearing(pos.lat, pos.lng, pt.lat, pt.lng);
+        if (isAngleInBanSector(az, effSector.from, effSector.to)) allowed = false;
+      }
+      if (allowed) {
+        const mins = Math.max(1, Math.round((stepM / spdMs) / 60));
+        return " (" + mins + "м)";
+      }
+    }
+  }
+  return "";
+}
 function renderUnitsAndSectors() {
   unitsLayer.clearLayers();
   const detectR = isDay ? 4000 : 1000, myId = getMyMogId();
@@ -351,7 +377,7 @@ function renderTargetsAndVectors(forceCards) {
         L.polyline(Array.of(L.latLng(pos.lat, pos.lng), endPt), { color: isAsg ? "#ef4444" : (outOfZone ? "#64748b" : "#38bdf8"), weight: isAsg ? 3.5 : 2, dashArray: "7,7", opacity: outOfZone ? 0.55 : 0.9 }).addTo(vectorsLayer);
 
         const cKey = m.id + "_" + t.id;
-        const bigTxt = "Аз: " + String(az).padStart(3, "0") + "° • " + dist + " м";
+        const etaLbl = calcMogFireZoneEtaLabel(m, t); const bigTxt = "Аз: " + String(az).padStart(3, "0") + "° • " + dist + " м" + etaLbl;
         const subTxt = "Курс: " + Math.round(t.heading) + "° • " + (t.speedKmh || 200) + " км/ч";
 
         if (needRebuild) {

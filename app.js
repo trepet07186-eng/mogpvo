@@ -377,18 +377,22 @@ function renderTargetsAndVectors(forceCards) {
         L.polyline(Array.of(L.latLng(pos.lat, pos.lng), endPt), { color: isAsg ? "#ef4444" : (outOfZone ? "#64748b" : "#38bdf8"), weight: isAsg ? 3.5 : 2, dashArray: "7,7", opacity: outOfZone ? 0.55 : 0.9 }).addTo(vectorsLayer);
 
         const cKey = m.id + "_" + t.id;
-        const etaLbl = calcMogFireZoneEtaLabel(m, t); const bigTxt = "Аз: " + String(az).padStart(3, "0") + "° • " + dist + " м" + etaLbl;
+        const etaLbl = calcMogFireZoneEtaLabel(m, t);
+        const isThreat = (etaLbl !== "");
+        const bigTxt = "Аз: " + String(az).padStart(3, "0") + "° • " + dist + " м" + etaLbl;
         const subTxt = "Курс: " + Math.round(t.heading) + "° • " + (t.speedKmh || 200) + " км/ч";
+        const hdrColor = (isAsg || isThreat) ? "#f87171" : "#38bdf8";
+        const bigColor = (isAsg || isThreat) ? "#f87171" : "#ffd23f";
 
         if (needRebuild) {
           const det = isDay ? 4000 : 1000;
           const isOpen = (openedCardKey === cKey);
           html += '<div class="card ' + (isAsg ? 'assigned' : (dist <= det ? 'zone-detect' : '')) + '" onclick="window.__toggleCardMenu(\'' + cKey + '\',event)">' +
             '<div style="display:flex; justify-content:space-between; align-items:center;">' +
-              '<span style="font-weight:800; color:' + (isAsg ? '#f87171' : '#38bdf8') + ';">МОГ-' + m.id + ' → Ц-' + (t.num || t.id) + (isAsg ? ' 🎯 ЦУ' : '') + '</span>' +
+              '<span id="chdr_' + cKey + '" style="font-weight:800; color:' + hdrColor + ';">МОГ-' + m.id + ' → Ц-' + (t.num || t.id) + (isAsg ? ' 🎯 ЦУ' : '') + '</span>' +
               '<span style="font-size:11px; color:#94a3b8; font-weight:800;">' + (isOpen ? '▲' : '▼') + '</span>' +
             '</div>' +
-            '<div id="cbig_' + cKey + '" class="card-big">' + bigTxt + '</div>' +
+            '<div id="cbig_' + cKey + '" class="card-big" style="color:' + bigColor + ';">' + bigTxt + '</div>' +
             '<div id="csub_' + cKey + '" class="card-sub">' + subTxt + '</div>' +
             (isOpen ? (
               '<div class="card-menu" onclick="event.stopPropagation()">' +
@@ -399,9 +403,11 @@ function renderTargetsAndVectors(forceCards) {
             ) : '') +
           '</div>';
         } else if (needNumbers) {
+          const hEl = document.getElementById("chdr_" + cKey);
           const bEl = document.getElementById("cbig_" + cKey);
           const sEl = document.getElementById("csub_" + cKey);
-          if (bEl) bEl.textContent = bigTxt;
+          if (hEl) hEl.style.color = hdrColor;
+          if (bEl) { bEl.textContent = bigTxt; bEl.style.color = bigColor; }
           if (sEl) sEl.textContent = subTxt;
         }
       });

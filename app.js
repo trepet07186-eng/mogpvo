@@ -471,7 +471,12 @@ document.getElementById("modeGreenMog").onclick = () => setClickMode("greenMog")
 document.getElementById("modeTarget2Pt").onclick = () => setClickMode("target2pt");
 document.getElementById("modeAssign").onclick = () => { selectedTargetForAssign = null; setClickMode("assign"); };
 document.getElementById("modeSimMoveMog").onclick = () => setClickMode("simMoveMog");
+window.__realGpsEnabled = true;
 document.getElementById("btnGpsNow").onclick = () => {
+  if (!window.__realGpsEnabled) {
+    hintText.textContent = "🎓 Включён режим тренажёра (GPS отключён). Кликните по карте, чтобы выставить МОГ-ФАКТ вручную.";
+    return;
+  }
   const id = getMyMogId(); if (!id || !navigator.geolocation) return;
   navigator.geolocation.getCurrentPosition((p) => {
     Reflect.get(mogsState, id).blue = { lat: p.coords.latitude, lng: p.coords.longitude };
@@ -893,7 +898,7 @@ document.getElementById("btnConnectNet").onclick = async () => { try { const ac 
   netRoom = room; netRoomHash = await CryptoSync.hashRoomId(room);
   rxCount = 0; txCount = 0; netOnline = false;
     updateNetLabel("");
-  if (getMyMogId() && navigator.geolocation) {
+  if (window.__realGpsEnabled && getMyMogId() && navigator.geolocation) {
     navigator.geolocation.getCurrentPosition((p) => {
       const m = Reflect.get(mogsState, getMyMogId());
       if (m) { m.blue = { lat: p.coords.latitude, lng: p.coords.longitude }; renderAll(); syncFirebase(true); }
@@ -1211,6 +1216,7 @@ renderAll();
     if (gpsWatchId !== null || !navigator.geolocation) return;
     gpsWatchId = navigator.geolocation.watchPosition(
       (pos) => {
+        if (!window.__realGpsEnabled) return;
         const myId = getMyMogId();
         if (!myId) return;
         const m = Reflect.get(mogsState, myId);
@@ -1626,4 +1632,129 @@ try { if (screen.orientation && screen.orientation.unlock) screen.orientation.un
       }
     };
   }
+})();
+
+// === МОДУЛЬ ТРЕНАЖЁРА (ОТКЛЮЧЕНИЕ РЕАЛЬНОГО GPS И УСКОРЕННЫЙ ТЕСТ-МАРШ НА МОГ-ПЛАН) ===
+(function initSimGpsAndMarchModule() {
+  const btnSimMove = document.getElementById("modeSimMoveMog");
+  if (!btnSimMove || !btnSimMove.parentNode) return;
+
+  let testMarchActive = false;
+  let testMarchTimer = null;
+
+  // Создаём кнопку переключения реального GPS рядом с кнопкой "Моя точка"
+  const btnGpsToggle = document.createElement("button");
+  btnGpsToggle.id = "btnToggleRealGps";
+  btnGpsToggle.type = "button";
+  btnGpsToggle.className = "btn green mog-only";
+  btnGpsToggle.textContent = "🛰 GPS: ВКЛ";
+  btnGpsToggle.style.display = (typeof currentRole !== "undefined" && currentRole.startsWith("mog_")) ? "inline-block" : "none";
+  btnSimMove.parentNode.insertBefore(btnGpsToggle, btnSimMove);
+
+  function stopTestMarch(silent) {
+    testMarchActive = false;
+    if (testMarchTimer) { clearInterval(testMarchTimer); testMarchTimer = null; }
+    btnSimMove.classList.remove("active");
+    btnSimMove.textContent = "🚙 Тест-марш";
+    if (!silent && typeof hintText !== "undefined") hintText.textContent = "⏸ Тест-марш остановлен.";
+  }
+
+  function updateGpsToggleBtn() {
+    if (window.__realGpsEnabled) {
+      btnGpsToggle.textContent = "🛰 GPS: ВКЛ";
+      btnGpsToggle.className = "btn green mog-only";
+      stopTestMarch(true);
+    } else {
+      btnGpsToggle.textContent = "🎓 GPS: ВЫКЛ";
+      btnGpsToggle.className = "btn amber mog-only";
+    }
+    btnGpsToggle.style.display = (typeof currentRole !== "undefined" && currentRole.startsWith("mog_")) ? "inline-block" : "none";
+  }
+
+  btnGpsToggle.onclick = () => {
+    window.__realGpsEnabled = !window.__realGpsEnabled;
+    updateGpsToggleBtn();
+    if (window.__realGpsEnabled) {
+      if (typeof hintText !== "undefined") hintText.textContent = "🛰 Реальный GPS включён. Координаты обновляются со спутника.";
+      document.getElementById("btnGpsNow")?.click();
+    } else {
+      if (typeof setClickMode === "function") setClickMode("simMoveMog");
+      if (typeof hintText !== "undefined") hintText.textContent = "🎓 GPS отключён (режим тренажёра). Кликните по карте для ручной постановки МОГ-ФАКТ.";
+    }
+  };
+
+  // Переопределяем кнопку "Тест-марш": при выключенном GPS запускает ускоренный марш на МОГ-ПЛАН
+  btnSimMove.onclick = () => {
+    const myId = typeof getMyMogId === "function" ? getMyMogId() : null;
+    if (!myId) return;
+
+    if (window.__realGpsEnabled) {
+      if (typeof hintText !== "undefined") hintText.textContent = "⚠️ Для запуска Тест-марша сначала отключите реальный GPS (нажмите «🛰 GPS: ВКЛ»).";
+      return;
+    }
+
+    const m = Reflect.get(mogsState, myId);
+    if (!m || !m.blue) {
+      if (typeof setClickMode === "function") setClickMode("simMoveMog");
+      if (typeof hintText !== "undefined") hintText.textContent = "📍 Сначала кликните по карте, чтобы выставить стартовую позицию МОГ-ФАКТ.";
+      return;
+    }
+    if (!m.green) {
+      if (typeof setClickMode === "function") setClickMode("simMoveMog");
+      if (typeof hintText !== "undefined") hintText.textContent = "⚠️ Командир ещё не назначил точку «МОГ-ПЛАН». Клик по карте перемещает МОГ-ФАКТ вручную.";
+      return;
+    }
+
+    if (testMarchActive) {
+      stopTestMarch(false);
+      return;
+    }
+
+    testMarchActive = true;
+    btnSimMove.classList.add("active");
+    btnSimMove.textContent = "⏸ Стоп-марш";
+    if (typeof hintText !== "undefined") hintText.textContent = "🚙 Ускоренный тест-марш на позицию МОГ-ПЛАН запущен...";
+
+    let lastBroadcastTs = 0;
+    testMarchTimer = setInterval(() => {
+      if (!testMarchActive || window.__realGpsEnabled) { stopTestMarch(true); return; }
+      const curMog = Reflect.get(mogsState, myId);
+      if (!curMog || !curMog.blue || !curMog.green) {
+        stopTestMarch(true);
+        return;
+      }
+
+      // Выбираем следующую опорную точку маршрута OSRM или конечную зелёную точку
+      let targetPt = { lat: curMog.green.lat, lng: curMog.green.lng };
+      if (Array.isArray(window._cachedRouteCoords) && window._cachedRouteCoords.length > 1) {
+        while (window._cachedRouteCoords.length > 1) {
+          const wp = window._cachedRouteCoords[0];
+          if (calcDistance(curMog.blue.lat, curMog.blue.lng, wp.lat, wp.lng) < 60) {
+            window._cachedRouteCoords.shift();
+          } else {
+            targetPt = { lat: wp.lat, lng: wp.lng };
+            break;
+          }
+        }
+      }
+
+      const distToNext = calcDistance(curMog.blue.lat, curMog.blue.lng, targetPt.lat, targetPt.lng);
+      const stepMeters = 90; // ~320 км/ч (ускоренный учебный марш: 1 км за ~3 секунды)
+      if (distToNext <= stepMeters) {
+        curMog.blue = { lat: targetPt.lat, lng: targetPt.lng };
+      } else {
+        const brng = calcBearing(curMog.blue.lat, curMog.blue.lng, targetPt.lat, targetPt.lng);
+        curMog.blue = destPoint(curMog.blue.lat, curMog.blue.lng, brng, stepMeters);
+      }
+
+      if (typeof renderAll === "function") renderAll();
+      if (Date.now() - lastBroadcastTs > 1200) {
+        lastBroadcastTs = Date.now();
+        if (typeof broadcastState === "function") broadcastState();
+      }
+    }, 300);
+  };
+
+  // Синхронизируем видимость кнопки при смене роли
+  document.getElementById("roleSelect")?.addEventListener("change", () => setTimeout(updateGpsToggleBtn, 30));
 })();

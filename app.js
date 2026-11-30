@@ -103,6 +103,7 @@ async function updateRoadRoute(mog) {
   }
   const distDirect = calcDistance(mog.blue.lat, mog.blue.lng, mog.green.lat, mog.green.lng);
   if (distDirect <= 50) {
+    mog.lastArrivedGreen = { lat: mog.green.lat, lng: mog.green.lng };
     mog.blue = { lat: mog.green.lat, lng: mog.green.lng };
     mog.green = null;
     routeBanner.style.display = "block";
@@ -763,7 +764,8 @@ function applyIncomingRoom(roomData) {
     if (roomData.mogs && typeof roomData.mogs === "object") {
       Object.keys(roomData.mogs).forEach((k) => {
         const id = Number(k), inc = Reflect.get(roomData.mogs, k), cur = Reflect.get(mogsState, id);
-        if (inc && inc.blue && cur && (!cur.blue || cur.blue.lat !== inc.blue.lat || cur.blue.lng !== inc.blue.lng)) { cur.blue = inc.blue; changed = true; } if (inc && inc.factSectorClearedTs && cur && cur.factSector && inc.factSectorClearedTs > (cur.factSector.setTs || 0)) { cur.factSector = null; changed = true; }
+        if (inc && inc.blue && cur && (!cur.blue || cur.blue.lat !== inc.blue.lat || cur.blue.lng !== inc.blue.lng)) { cur.blue = inc.blue; changed = true; }
+        if (inc && inc.arrivedTs && cur && cur.green && cur.blue && calcDistance(cur.blue.lat, cur.blue.lng, cur.green.lat, cur.green.lng) <= 60) { cur.green = null; changed = true; } if (inc && inc.factSectorClearedTs && cur && cur.factSector && inc.factSectorClearedTs > (cur.factSector.setTs || 0)) { cur.factSector = null; changed = true; }
         if (inc && Array.isArray(inc.deletedTargetIds) && inc.deletedTargetIds.length > 0) {
           inc.deletedTargetIds.forEach((did) => { if (!deletedTargetIds.includes(did)) deletedTargetIds.push(did); });
           const prevCnt = targets.length;
@@ -805,7 +807,13 @@ function applyIncomingRoom(roomData) {
       for (let i = 1; i <= 12; i++) {
         const inc = Reflect.get(cMogs, String(i)), cur = Reflect.get(mogsState, i);
         if (!cur) continue;
-        const newG = inc ? (inc.green || null) : null, newS = inc ? (inc.sector || null) : null, newFS = inc ? (inc.factSector || null) : null;
+        let newG = inc ? (inc.green || null) : null;
+        if (newG && cur.lastArrivedGreen && calcDistance(newG.lat, newG.lng, cur.lastArrivedGreen.lat, cur.lastArrivedGreen.lng) <= 60) {
+          newG = null;
+        } else if (newG && cur.lastArrivedGreen) {
+          cur.lastArrivedGreen = null;
+        }
+        const newS = inc ? (inc.sector || null) : null, newFS = inc ? (inc.factSector || null) : null;
         if (JSON.stringify(cur.green) !== JSON.stringify(newG) || JSON.stringify(cur.sector) !== JSON.stringify(newS) || JSON.stringify(cur.factSector) !== JSON.stringify(newFS)) { cur.green = newG; cur.sector = newS; cur.factSector = newFS; changed = true; }
       }
       const cmdClearTs = roomData.cmd.targetsClearedTs || 0;
